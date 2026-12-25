@@ -51,6 +51,8 @@ export interface CharacterSummary extends CharacterDraft {
   technique: string;
   mantlePath: string;
   questStep: number;
+  /** A test character: everything unlocked, and it can switch class and mantle. */
+  tester: boolean;
   updatedAt: string;
 }
 

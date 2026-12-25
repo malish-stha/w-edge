@@ -36,6 +36,15 @@ export const Buttons = {
   Ability4Pressed: 8192,
   /** Double-tap Shift: instant directional blink teleport. */
   TeleportPressed: 16384,
+  /** Key F or 5: third mantle combat skill. */
+  Ability5Pressed: 32768,
+  /** Key R or 6 held down: gathering a great power, thrown when it's let go. */
+  GreatHeld: 65536,
+  /** Keys Z and X, or 7 and 8: the mantle's two forbidden arts. */
+  Art1Pressed: 131072,
+  Art2Pressed: 262144,
+  /** Key B or 9: the class's own art. */
+  Art3Pressed: 524288,
 } as const;
 
 /** What happened during one step that the server must resolve (hits, skills, interactions). */
@@ -46,6 +55,10 @@ export interface StepEvents {
   ability2: boolean;
   ability3: boolean;
   ability4: boolean;
+  ability5: boolean;
+  greatHeld: boolean;
+  /** Which art was called for: 1 or 2 the mantle's, 3 the class's (0: none). */
+  art: number;
   interact: boolean;
   secondary: boolean;
   secondaryHeld: boolean;
@@ -58,11 +71,11 @@ export interface StepEvents {
 }
 
 export function createStepEvents(): StepEvents {
-  return { attack: 0, ability1: false, ability2: false, ability3: false, ability4: false, interact: false, secondary: false, secondaryHeld: false, impactSpeed: 0, impactSteep: 0, teleportedFrom: null };
+  return { attack: 0, ability1: false, ability2: false, ability3: false, ability4: false, ability5: false, greatHeld: false, art: 0, interact: false, secondary: false, secondaryHeld: false, impactSpeed: 0, impactSteep: 0, teleportedFrom: null };
 }
 
 function clearEvents(e: StepEvents) {
-  e.attack = 0; e.ability1 = false; e.ability2 = false; e.ability3 = false; e.ability4 = false; e.interact = false; e.secondary = false; e.secondaryHeld = false; e.impactSpeed = 0; e.impactSteep = 0; e.teleportedFrom = null;
+  e.attack = 0; e.ability1 = false; e.ability2 = false; e.ability3 = false; e.ability4 = false; e.ability5 = false; e.greatHeld = false; e.art = 0; e.interact = false; e.secondary = false; e.secondaryHeld = false; e.impactSpeed = 0; e.impactSteep = 0; e.teleportedFrom = null;
 }
 
 /** Shared scratch for callers that don't care about events (client prediction). */
@@ -327,6 +340,11 @@ export function stepMovement(s: MoveState, input: MoveInput, dt: number, world: 
   if ((b & Buttons.Ability2Pressed) !== 0) events.ability2 = true;
   if ((b & Buttons.Ability3Pressed) !== 0) events.ability3 = true;
   if ((b & Buttons.Ability4Pressed) !== 0) events.ability4 = true;
+  if ((b & Buttons.Ability5Pressed) !== 0) events.ability5 = true;
+  if ((b & Buttons.GreatHeld) !== 0) events.greatHeld = true;
+  if ((b & Buttons.Art1Pressed) !== 0) events.art = 1;
+  else if ((b & Buttons.Art2Pressed) !== 0) events.art = 2;
+  else if ((b & Buttons.Art3Pressed) !== 0) events.art = 3;
   if ((b & Buttons.InteractPressed) !== 0) events.interact = true;
   if ((b & Buttons.SecondaryPressed) !== 0) events.secondary = true;
   if ((b & Buttons.SecondaryHeld) !== 0) events.secondaryHeld = true;
@@ -433,7 +451,9 @@ export function stepMovement(s: MoveState, input: MoveInput, dt: number, world: 
   if (s.y < C.KILL_Y) { respawn(s); return; }
 
   // Facing follows horizontal motion; in a dive it follows the camera.
-  if (s.mode === Mode.Dive || s.attackTime > 0) s.facing = input.yaw;
+  // Powers go where you look, so the body turns to throw them.
+  const casting = (b & (Buttons.Ability1Pressed | Buttons.Ability2Pressed | Buttons.Ability4Pressed | Buttons.Ability5Pressed | Buttons.GreatHeld)) !== 0;
+  if (s.mode === Mode.Dive || s.attackTime > 0 || casting) s.facing = input.yaw;
   else if (Math.hypot(mvx, mvz) > 0.5) s.facing = Math.atan2(mvx, mvz);
 
   // Remember a safe spot to return to (only when it moved meaningfully, to save bandwidth).

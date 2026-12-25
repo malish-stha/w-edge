@@ -69,6 +69,86 @@ export const MANTLE_EXPLORE: Record<string, MantleSkill> = {
   titan: { name: "Peak Leap", cooldown: 6, blurb: "Leap high across cliffs and peaks, smashing on takeoff." },
 };
 
+/** Key F (or 5): third combat skill. */
+export const MANTLE_SKILLS_3: Record<string, MantleSkill> = {
+  tide: { name: "Tidecutter", cooldown: 9, blurb: "Throw a blade of sea, wide as a street, that cuts through everything ahead of you." },
+  storm: { name: "Cyclone", cooldown: 11, blurb: "Loose a tornado that walks ahead of you, dragging enemies in and tearing at them." },
+  titan: { name: "Stone Grasp", cooldown: 10, blurb: "A giant's hand breaks out of the ground, holds your target still and crushes it." },
+};
+
+/** Key R (or 6): great power. Hold to gather it, let go to throw it. */
+export const MANTLE_GREATS: Record<string, MantleSkill> = {
+  tide: { name: "Drowned Moon", cooldown: 16, blurb: "Hold to gather a moon of seawater, let go to throw it. It drags enemies in, then bursts and heals allies." },
+  storm: { name: "Skybreaker", cooldown: 16, blurb: "Hold to grow a spear of lightning, let go to throw it. Where it lands, the sky comes down." },
+  titan: { name: "Falling Peak", cooldown: 16, blurb: "Hold to lift a mountaintop over your head, let go to bring it down on them." },
+};
+/** Great powers: seconds to gather fully, the longest one can be held, how far it's thrown, and its strength on a mere tap (1 = full). */
+export const GREAT = { gather: 1.5, hold: 4, range: 32, least: 0.35 };
+/** Strength of a great power gathered for `s` seconds. */
+export const greatPower = (s: number) => GREAT.least + (1 - GREAT.least) * Math.min(1, Math.max(0, s / GREAT.gather));
+/** Seconds each great power is in the air, and how long it then lingers before its last blow. */
+export const GREAT_FLIGHT = { spear: 0.32, moon: 0.55, peak: 0.7 };
+export const GREAT_LINGER = { spear: 0.75, moon: 2.2, peak: 0 };
+/** Radius of a great power's last blow. */
+export const greatRadius = (skill: "spear" | "moon" | "peak", k: number) => (skill === "spear" ? 4 + 4 * k : skill === "moon" ? 6 + 5 * k : 5 + 5 * k);
+/** The tidal blade: metres covered, metres a second, and half its width. */
+export const CUTTER = { reach: 26, speed: 42, half: 6 };
+/** The walking tornado: seconds it lasts, metres a second, and its reach. */
+export const CYCLONE = { life: 4.5, speed: 5.5, radius: 3.6 };
+/** The stone hand: how far off it can rise, how long it holds, and its reach. */
+export const GRASP = { range: 24, hold: 0.8, radius: 3.6 };
+
+/** A forbidden art: a scene of its own, from the first word of it to the last blow. */
+export type ArtKind = "twin" | "verdict" | "sever" | "mirror" | "sunfall" | "king" | ClassArtKind;
+export type ClassArtKind = "echoes" | "volley" | "gates" | "leviathan";
+export interface Art extends MantleSkill {
+  skill: ArtKind;
+  /** How far off it can be sent, and the reach of its last blow. */
+  range: number; radius: number;
+  /** Seconds from the moment it's let go to its last blow. */
+  lead: number;
+}
+/** Keys Z and X (or 7 and 8): two forbidden arts for each mantle. */
+export const MANTLE_ARTS: Record<string, [Art, Art]> = {
+  storm: [
+    { skill: "twin", name: "Twin Eclipse", cooldown: 26, range: 34, radius: 9, lead: 0.95, blurb: "Drive a red star and a blue one together, and throw the violet hole they leave. It swallows everything on its way." },
+    { skill: "verdict", name: "Red Verdict", cooldown: 28, range: 34, radius: 8, lead: 1.8, blurb: "The sky turns red and bells of light stack up over your target. When the last one closes, the column falls." },
+  ],
+  tide: [
+    { skill: "sever", name: "Horizon Cut", cooldown: 24, range: 30, radius: 8, lead: 1.05, blurb: "Draw two lines across the world. Nothing moves for a breath, then everything along them comes apart." },
+    { skill: "mirror", name: "Broken Mirror", cooldown: 28, range: 10, radius: 12, lead: 1.35, blurb: "Take hold of the air in front of you and pull until it cracks like glass, then let it shatter over them." },
+  ],
+  titan: [
+    { skill: "sunfall", name: "Day's End", cooldown: 28, range: 34, radius: 10, lead: 1, blurb: "Raise a small sun over your head and drop it. The ground where it lands goes on burning." },
+    { skill: "king", name: "Ember King", cooldown: 30, range: 26, radius: 8.5, lead: 2.4, blurb: "Wake a giant of black rock and fire beside your target. It strikes once with a fist, then with both." },
+  ],
+};
+/** Key B (or 9): the one art that belongs to the weapon, not the mantle. */
+export const CLASS_ARTS: Record<string, Art> = {
+  saber: { skill: "echoes", name: "Five Echoes", cooldown: 22, range: 24, radius: 5.5, lead: 1.25, blurb: "Five copies of you cut through the target from five sides, faster and faster. You come down last, from above." },
+  archer: { skill: "volley", name: "Falling Sky", cooldown: 24, range: 40, radius: 8, lead: 2.3, blurb: "Loose one arrow into the clouds. A thousand come back down, and then one the size of a mast." },
+  vanguard: { skill: "gates", name: "Closing Gates", cooldown: 22, range: 26, radius: 6.5, lead: 1.15, blurb: "Two harbour gates rise out of the ground on either side of your target, hold it between them, and slam." },
+  lancer: { skill: "leviathan", name: "Old Leviathan", cooldown: 24, range: 32, radius: 7.5, lead: 1.35, blurb: "Something from under the falls follows your thrust out, climbs over the target, and comes down with its mouth open." },
+};
+export const ART: Record<ArtKind, Art> = Object.fromEntries([...Object.values(MANTLE_ARTS).flat(), ...Object.values(CLASS_ARTS)].map((a) => [a.skill, a])) as Record<ArtKind, Art>;
+export const isArt = (skill: string): skill is ArtKind => skill in ART;
+/** The violet star: seconds in the air (it hangs there for the rest of its lead), and how near it swallows. */
+export const TWIN = { flight: 0.6, near: 3.6 };
+/** Half the width of the cut, and when its second line is drawn. */
+export const SEVER = { half: 7.5, second: 0.34 };
+/** Seconds the ground burns after the sun has landed, and how far out. */
+export const SUNFALL = { burn: 5, radius: 7.5 };
+/** The giant's first fist: when, and its reach. */
+export const KING = { first: 1.2, radius: 5.5 };
+/** When each echo cuts, closer and closer together. */
+export const ECHOES = { cuts: [0.14, 0.31, 0.46, 0.58, 0.68] };
+/** The rain of arrows: when it starts and stops, and the time between hits. */
+export const VOLLEY = { first: 0.75, until: 1.9, every: 0.15 };
+/** Seconds the gates take to stand up. */
+export const GATES = { rise: 0.42 };
+/** Seconds the serpent's body goes on pouring through after the bite. */
+export const LEVIATHAN = { through: 0.55 };
+
 /** Key 4: mantle ultimate (requires 100 ultimate charge). */
 export const MANTLE_ULTIMATES: Record<string, { name: string; blurb: string }> = {
   tide: { name: "Riptide", blurb: "Raise a massive wave that drags enemies in, heals allies, and launches them forward." },
@@ -367,11 +447,40 @@ export type SkillFxKind =
   | "surge" | "static" | "hurl"
   | "surface" | "updraft" | "leap"
   | "riptide" | "tempest" | "colossal"
+  | "cutter" | "cyclone" | "grasp"
+  | "moon" | "spear" | "peak"
+  | ArtKind
   | "riposte" | "breakwater";
 
+/**
+ * Seconds between pressing a power move and the blow landing. The server waits
+ * this long before it deals the damage, and the animation spends it winding up,
+ * so the hit happens when the fist (or bolt, or wave) arrives.
+ */
+export const WINDUP: Partial<Record<SkillFxKind, number>> = {
+  chain: 0.2, static: 0.26, tempest: 0.62,
+  undertow: 0.24, surge: 0.26, riptide: 0.62,
+  slam: 0.32, hurl: 0.3, colossal: 0.62,
+  cutter: 0.26, cyclone: 0.3, grasp: 0.3,
+  spear: 0.18, moon: 0.2, peak: 0.24,
+  twin: 1.5, verdict: 0.5, sever: 0.42, mirror: 0.5, sunfall: 1.7, king: 0.55,
+  echoes: 0.36, volley: 0.55, gates: 0.5, leviathan: 0.45,
+};
+/** The same for the third hit of each class's combo. */
+export const FINISHER_WINDUP: Record<string, number> = { saber: 0.15, archer: 0.2, vanguard: 0.16, lancer: 0.15 };
+
+/** Seconds a hurled boulder spends in the air over `d` metres. */
+export const boulderFlight = (d: number) => Math.max(0.14, Math.min(0.45, d / 55));
+
 export type Fx =
-  /** Damage to an enemy. `weak`: hit a weak point; `blocked`: hit a shield; `broke`: guard broken. */
-  | { t: "hit"; x: number; y: number; z: number; n: number; weak?: 1; blocked?: 1; broke?: 1 }
+  /** Damage to an enemy by player `by`. `weak`: hit a weak point; `blocked`: hit a shield; `broke`: guard broken; `heavy`: a power move. */
+  | { t: "hit"; x: number; y: number; z: number; n: number; by: string; weak?: 1; blocked?: 1; broke?: 1; heavy?: 1 }
+  /** Someone starts a power move that lands in `s` seconds. */
+  | { t: "windup"; id: string; skill: SkillFxKind; s: number }
+  /** Someone starts gathering a great power, full after `s` seconds (0: they lost hold of it). */
+  | { t: "gather"; id: string; skill: SkillFxKind; s: number }
+  /** The last blow of a power that lingers: the sky on the spear, the moon bursting, the hand closing. `k`: its strength, 0–1. */
+  | { t: "climax"; id: string; skill: SkillFxKind; x: number; y: number; z: number; r: number; k: number }
   /** Damage to a player. */
   | { t: "hurt"; id: string; n: number }
   | { t: "shot"; from: [number, number, number]; to: [number, number, number] }
@@ -385,9 +494,11 @@ export type Fx =
   | { t: "crossfire"; pts: number[]; mantle: string }
   | { t: "breakwater"; x: number; y: number; z: number; r: number; mantle: string }
   | { t: "vault"; id: string }
+  /** A charm did its work for this player. */
+  | { t: "charm"; id: string; charm: string; x: number; y: number; z: number }
   | { t: "boulder"; from: [number, number, number]; to: [number, number, number]; r: number }
   | { t: "teleport"; id: string; from: [number, number, number]; to: [number, number, number]; mantle: string }
-  | { t: "skill"; id: string; skill: SkillFxKind; x: number; y: number; z: number; tx?: number; ty?: number; tz?: number; facing: number; r: number };
+  | { t: "skill"; id: string; skill: SkillFxKind; x: number; y: number; z: number; tx?: number; ty?: number; tz?: number; facing: number; r: number; /** Strength of a great power, 0–1. */ k?: number };
 
 export type PingKind = "ping" | "weak" | "revive" | "target" | "rally";
 
@@ -410,8 +521,15 @@ export const MAX_LEVEL = LEVEL_XP.length;
 export const UNLOCK_LEVELS = {
   boostDive: 2,
   technique: 3,
+  thirdSkill: 3,
+  /** The outfitter tempers and trades from here on. */
+  services: 3,
   secondSkill: 4,
+  /** The weapon's own art: it needs no mantle. */
+  classArt: 4,
   upgradePath: 5,
+  great: 5,
+  arts: 5,
   colossus: 5,
 } as const;
 

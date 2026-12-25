@@ -3,7 +3,7 @@ import type { CharacterLook } from "./render/character.ts";
 import {
   PLAYER_MAX_HP, ROOM_WORLD, STEP_SECONDS,
   createMoveState, defaultMantlePathFor, defaultTechniqueFor, getColossusArena, getWorld, stepMovement,
-  type Fx, type MoveInput, type MoveState, type PingMessage, type World,
+  type Fx, type GearState, type LootMessage, type MoveInput, type MoveState, type PingMessage, type World,
 } from "@worlds-edge/shared";
 
 /** Everything the renderer and HUD need about one player this frame. */
@@ -33,6 +33,11 @@ export interface PlayerView extends CharacterLook {
   abilityCooldown: number;
   ability2Cooldown: number;
   exploreCooldown: number;
+  ability5Cooldown: number;
+  greatCooldown: number;
+  art1Cooldown: number;
+  art2Cooldown: number;
+  art3Cooldown: number;
   ultCharge: number;
   giant: boolean;
   technique: string;
@@ -96,6 +101,10 @@ export interface SessionEvents {
   onCleared?: (time: string, xp: number) => void;
   onPing?: (ping: PingMessage) => void;
   onOnlinePlayers?: (list: OnlinePlayerInfo[]) => void;
+  /** What you own or wear changed (see `gear`). */
+  onGear?: () => void;
+  onLoot?: (loot: LootMessage) => void;
+  onForged?: (itemId: string) => void;
 }
 
 export interface Session extends SessionEvents {
@@ -103,6 +112,8 @@ export interface Session extends SessionEvents {
   readonly place: Place;
   /** The geometry this session moves through. */
   readonly world: World;
+  /** Everything you own and wear (null until the server says, and when flying solo). */
+  readonly gear: GearState | null;
   /** Advance the simulation for this frame; `sample` builds one fixed-step input. */
   frame(now: number, sample: () => MoveInput): void;
   players(): PlayerView[];
@@ -128,6 +139,7 @@ export class OfflineSession implements Session {
   readonly kind = "offline";
   readonly place = "solo";
   readonly world = getWorld();
+  readonly gear = null;
   private state: MoveState;
   private prev: MoveState;
   private acc = 0;
@@ -162,7 +174,7 @@ export class OfflineSession implements Session {
       facing: s.facing, mode: s.mode, stamina: s.stamina, exhausted: s.exhausted,
       dodgeTime: s.dodgeTime, teleportCooldown: s.teleportCooldown, attackTime: s.attackTime, attackCombo: s.attackCombo, downTime: 0,
       hp: PLAYER_MAX_HP, maxHp: PLAYER_MAX_HP, level: 1, xp: 0, mantleAwakened: false,
-      abilityCooldown: 0, ability2Cooldown: 0, exploreCooldown: 0, ultCharge: 0, giant: false,
+      abilityCooldown: 0, ability2Cooldown: 0, exploreCooldown: 0, ability5Cooldown: 0, greatCooldown: 0, art1Cooldown: 0, art2Cooldown: 0, art3Cooldown: 0, ultCharge: 0, giant: false,
       technique: defaultTechniqueFor(this.look.classId), mantlePath: defaultMantlePathFor(this.look.mantle), questStep: 2,
       guarding: false, classCharge: 0, classCooldown: 0,
       party: "", reviveProgress: 0,
@@ -203,6 +215,10 @@ export class OnlineSession implements Session {
   onCleared?: SessionEvents["onCleared"];
   onPing?: SessionEvents["onPing"];
   onOnlinePlayers?: SessionEvents["onOnlinePlayers"];
+  onGear?: SessionEvents["onGear"];
+  onLoot?: SessionEvents["onLoot"];
+  onForged?: SessionEvents["onForged"];
+  gear: GearState | null = null;
   /** Called once if the connection is lost for good, with our last predicted state. */
   onDisconnect?: (last: MoveState, reason: string) => void;
   /** Party roster messages that arrived before the app attached its handler. */
@@ -230,9 +246,13 @@ export class OnlineSession implements Session {
     room.onMessage("cleared", (m: { time: string; xp: number }) => this.onCleared?.(m.time, m.xp));
     room.onMessage("ping", (m: PingMessage) => this.onPing?.(m));
     room.onMessage("party:online", (list: OnlinePlayerInfo[]) => this.onOnlinePlayers?.(list));
+    room.onMessage("gear", (g: GearState) => { this.gear = g; this.onGear?.(); });
+    room.onMessage("loot", (l: LootMessage) => this.onLoot?.(l));
+    room.onMessage("forged", (m: { id: string }) => this.onForged?.(m.id));
+    room.send("gear:get");
     // The SDK retries dropped connections itself; onLeave means the room is gone for good.
     room.onDrop(() => { this.reconnecting = true; });
-    room.onReconnect(() => { this.reconnecting = false; });
+    room.onReconnect(() => { this.reconnecting = false; room.send("gear:get"); });
     room.onLeave((code) => {
       this.onDisconnect?.({ ...(this.me.state as MoveState) }, code === 1000 ? "left the world" : `disconnected (${code})`);
     });
@@ -299,6 +319,11 @@ export class OnlineSession implements Session {
       abilityCooldown: p.abilityCooldown ?? 0,
       ability2Cooldown: p.ability2Cooldown ?? 0,
       exploreCooldown: p.exploreCooldown ?? 0,
+      ability5Cooldown: p.ability5Cooldown ?? 0,
+      greatCooldown: p.greatCooldown ?? 0,
+      art1Cooldown: p.art1Cooldown ?? 0,
+      art2Cooldown: p.art2Cooldown ?? 0,
+      art3Cooldown: p.art3Cooldown ?? 0,
       ultCharge: p.ultCharge ?? 0,
       giant: p.giant === 1,
       technique: p.technique || defaultTechniqueFor(p.classId),

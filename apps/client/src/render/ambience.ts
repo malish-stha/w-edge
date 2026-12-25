@@ -5,7 +5,31 @@ import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTextur
 import { Color4 } from "@babylonjs/core/Maths/math.color.js";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector.js";
 import { ENV_MODELS, RIM_Z, SEA_LEVEL, SHRINE, type World } from "@worlds-edge/shared";
+import { Effect } from "@babylonjs/core/Materials/effect.js";
+import { ShaderMaterial } from "@babylonjs/core/Materials/shaderMaterial.js";
+import { Constants } from "@babylonjs/core/Engines/constants.js";
+import { Mesh } from "@babylonjs/core/Meshes/mesh.js";
+import { VertexData } from "@babylonjs/core/Meshes/mesh.vertexData.js";
 import type { QualityName } from "./atmosphere.ts";
+
+/** Warm pools of torchlight on the ground, brighter as night falls. */
+Effect.ShadersStore["torchGlowVertexShader"] = /* glsl */ `
+precision highp float;
+attribute vec3 position; attribute vec2 uv; attribute vec4 color;
+uniform mat4 viewProjection; uniform vec3 cameraPos;
+varying vec2 vUV; varying float vSeed; varying float vFar;
+void main() { vUV = uv; vSeed = color.r; vFar = distance(position, cameraPos); gl_Position = viewProjection * vec4(position, 1.0); }`;
+Effect.ShadersStore["torchGlowFragmentShader"] = /* glsl */ `
+precision highp float;
+varying vec2 vUV; varying float vSeed; varying float vFar;
+uniform float time; uniform float power;
+void main() {
+  float d = length(vUV);
+  float flicker = 0.88 + 0.08 * sin(time * 9.0 + vSeed * 60.0) + 0.04 * sin(time * 23.0 + vSeed * 90.0);
+  float a = pow(max(1.0 - d, 0.0), 1.7) * power * flicker * smoothstep(420.0, 160.0, vFar);
+  if (a < 0.003) discard;
+  gl_FragColor = vec4(vec3(1.0, 0.5, 0.16) * a, 0.0);
+}`;
 
 /**
  * Small touches of life with cheap particles: the wind beacon's fire (a
@@ -17,6 +41,7 @@ export class Ambience {
   private rim: ParticleSystem[] = [];
   private texture: DynamicTexture;
   private rate: number;
+  private glow: Mesh | null = null;
 
   constructor(private scene: Scene, quality: QualityName) {
     this.rate = quality === "low" ? 0.4 : quality === "high" ? 1.3 : 1;
@@ -38,6 +63,8 @@ export class Ambience {
     for (const s of [...this.systems, ...this.rim]) s.dispose(false);
     this.systems = [];
     this.rim = [];
+    this.glow?.dispose(false, true);
+    this.glow = null;
 
     const beacon = world.boxes.find((b) => b.tag === "beacon");
     if (beacon) {
@@ -47,26 +74,56 @@ export class Ambience {
     }
     if (overworld) this.motes(new Vector3(SHRINE.x, SHRINE.y + 0.9, SHRINE.z));
 
-    const torches: Vector3[] = [];
+    const torches: Vector3[] = [], feet: Vector3[] = [];
     for (const area of world.areas) {
       for (const p of area.placements) {
         if (!p.model.endsWith("/torch_lit")) continue;
         const info = ENV_MODELS[p.model];
+        if (info) feet.push(new Vector3(p.x, p.y + info.min[1] * p.sy, p.z));
         if (info) torches.push(new Vector3(p.x, p.y + info.max[1] * p.sy - 0.1 * p.sy, p.z));
       }
     }
     if (torches.length) this.torchFlames(torches.filter((t) => !beacon || Math.hypot(t.x - (beacon.minX + beacon.maxX) / 2, t.z - (beacon.minZ + beacon.maxZ) / 2) > 4));
+    if (feet.length) this.pools(feet);
     if (overworld) this.rimSpray();
   }
 
   /** Keep the rim's spray near the camera, and only run it when the rim is in sight. */
-  update(camera: Vector3) {
+  update(camera: Vector3, time: number, night: number) {
+    if (this.glow) {
+      const m = this.glow.material as ShaderMaterial, power = 0.1 + night * 0.6;
+      m.setFloat("time", time); m.setFloat("power", power); m.setVector3("cameraPos", camera);
+    }
     const near = Math.abs(camera.z - RIM_Z) < 900;
     for (const s of this.rim) {
       if (near && !s.isStarted()) s.start();
       else if (!near && s.isStarted()) s.stop();
       (s.emitter as Vector3).set(camera.x, (s.emitter as Vector3).y, RIM_Z);
     }
+  }
+
+  private pools(feet: Vector3[]) {
+    const positions: number[] = [], uvs: number[] = [], colors: number[] = [], indices: number[] = [];
+    for (const [i, f] of feet.entries()) {
+      const r = 6.5, o = positions.length / 3;
+      for (const [u, v] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+        positions.push(f.x + u * r, f.y + 0.12, f.z + v * r); uvs.push(u, v); colors.push((i * 0.37) % 1, 0, 0, 1);
+      }
+      indices.push(o, o + 1, o + 2, o, o + 2, o + 3);
+    }
+    const mesh = new Mesh("torch-glow", this.scene), data = new VertexData();
+    Object.assign(data, { positions, uvs, colors, indices });
+    data.applyToMesh(mesh);
+    const m = new ShaderMaterial("torch-glow", this.scene, { vertex: "torchGlow", fragment: "torchGlow" }, {
+      attributes: ["position", "uv", "color"], uniforms: ["viewProjection", "cameraPos", "time", "power"], needAlphaBlending: true,
+    });
+    m.alphaMode = Constants.ALPHA_PREMULTIPLIED;
+    m.disableDepthWrite = true;
+    m.backFaceCulling = false;
+    m.zOffset = -8;
+    mesh.material = m;
+    mesh.isPickable = false;
+    this.glow = mesh;
   }
 
   private make(name: string, capacity: number, emitter: Vector3) {
@@ -175,8 +232,8 @@ export class Ambience {
     this.rim.push(spray);
 
     const mist = this.make("rim-mist", 120, new Vector3(0, -40, RIM_Z));
-    mist.minEmitBox = new Vector3(-380, -40, -60);
-    mist.maxEmitBox = new Vector3(380, 10, -5);
+    mist.minEmitBox = new Vector3(-380, -6, -60);
+    mist.maxEmitBox = new Vector3(380, 22, -5);
     mist.color1 = new Color4(1, 1, 1, 0.22);
     mist.color2 = new Color4(0.9, 0.95, 1, 0.16);
     mist.colorDead = new Color4(1, 1, 1, 0);
@@ -184,7 +241,7 @@ export class Ambience {
     mist.minLifeTime = 6; mist.maxLifeTime = 10;
     mist.emitRate = 14 * this.rate;
     mist.blendMode = ParticleSystem.BLENDMODE_STANDARD;
-    mist.direction1 = new Vector3(-0.5, -0.3, -0.6);
+    mist.direction1 = new Vector3(-0.5, 0, -0.6);
     mist.direction2 = new Vector3(0.5, 0.4, -0.2);
     mist.minEmitPower = 1; mist.maxEmitPower = 2;
     this.rim.push(mist);

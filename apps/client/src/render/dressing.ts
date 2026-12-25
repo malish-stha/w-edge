@@ -214,14 +214,19 @@ export interface Look {
   tint?: [number, number, number];
   /** Self-lit share of the colour: 1 = unlit (clouds), default 0.1. */
   glow?: number;
+  /** Clouds: untextured, coloured by the time of day (see tintClouds). */
+  cloud?: boolean;
+  /** Bare rock: it darkens and shines where the sea or rain keeps it wet. */
+  stone?: boolean;
 }
 
 const LOOKS: Array<[RegExp, Look]> = [
-  [/\/cloud_/, { glow: 0.82, tint: [1.08, 1.08, 1.1] }],
+  [/\/cloud_/, { cloud: true }],
   [/kaykit-dungeon\/(floor_tile|stairs)/, { tint: [1.75, 1.66, 1.5] }],
   // The shrine: pale, faintly glowing stone.
+  [/\/(mountain_[ABC]$|rock_|stone_|rocks-a$|resource_stone|wall_cracked)/, { stone: true }],
   [/pillar_decorated/, { tint: [1.9, 2.05, 2.3], glow: 0.3 }],
-  [/kaykit-dungeon\/(wall|pillar|column)/, { tint: [1.35, 1.3, 1.24] }],
+  [/kaykit-dungeon\/(wall|pillar|column)/, { tint: [1.35, 1.3, 1.24], stone: true }],
   [/torch_lit/, { glow: 0.45 }],
 ];
 
@@ -230,6 +235,15 @@ export function lookFor(model: string): Look {
 }
 
 const converted = new Map<Material, Material>();
+
+/** Cloud materials follow the sky's colours through the day. */
+const cloudMaterials = new Set<StandardMaterial>();
+export function tintClouds(lit: Color3, shade: Color3) {
+  for (const m of cloudMaterials) {
+    m.emissiveColor.copyFrom(shade).scaleInPlace(0.86);
+    m.diffuseColor.set(Math.max(0, lit.r - shade.r * 0.7), Math.max(0, lit.g - shade.g * 0.7), Math.max(0, lit.b - shade.b * 0.7));
+  }
+}
 
 /** glTF PBR → the same cheap, fog-aware StandardMaterial look the characters use. */
 export function convertMaterial(material: Material | null, scene: Scene, look: Look = {}): Material | null {
@@ -244,6 +258,12 @@ export function convertMaterial(material: Material | null, scene: Scene, look: L
   }
   const pbr = material as PBRMaterial;
   const std = new StandardMaterial(`env:${material.name}`, scene);
+  if (look.cloud) {
+    std.specularColor = Color3.Black();
+    cloudMaterials.add(std);
+    converted.set(material, std);
+    return std;
+  }
   // Kenney's flat-colour kits store display (sRGB) colours in the factor: use them as they are.
   const albedo = pbr.albedoColor ? pbr.albedoColor.clone() : new Color3(0.8, 0.8, 0.8);
   const tint = look.tint ? new Color3(...look.tint) : Color3.White();
@@ -255,6 +275,7 @@ export function convertMaterial(material: Material | null, scene: Scene, look: L
   std.specularColor = Color3.Black();
   // Models face the right way after the handedness fix, so back faces can be culled.
   std.backFaceCulling = true;
+  if (look.stone) std.metadata = { stone: true };
   std.freeze();
   converted.set(material, std);
   return std;

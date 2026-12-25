@@ -169,6 +169,12 @@ function buildHarbour(boxes: Box[]): DressedArea {
   for (let i = 0; i < 3; i++) b.model(kh("target"), -74 + i * 7, 3.4, 45.5, Math.PI, 5.5, "full");
   b.model(kh("weaponrack"), -77, 3.4, 20, QUARTER, 5, "full");
   b.model(kh("weaponrack"), -77, 3.4, 28, QUARTER, 5, "full");
+  // The outfitter's corner between the racks (see OUTFITTER in gear.ts).
+  b.model(kh("tent"), -77.4, 3.4, 24, QUARTER, 6.6, "full");
+  b.model(pk("chest"), -75.6, 3.4, 26.6, QUARTER, 0.95, "full");
+  b.model(kd("crates_stacked"), -77.6, 3.4, 16.6, 0, 0.8, "full");
+  b.model(kd("barrel_large"), -76.2, 3.4, 21.6, 0, 0.6, "full");
+  b.model(kh("crate_open"), -78.4, 3.4, 30.4, 0, 6, "full");
   // The shrine: a carved pillar on a dais (the client adds its glow).
   boxes.push(hidden(-48, TOWN_Y, 27, -42, 4.2, 33, "harbour", "shrine"));
   b.add(fitToBlock(kd("floor_tile_large"), -48, 3.4, 27, -42, 4.2, 33));

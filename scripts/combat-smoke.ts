@@ -29,7 +29,8 @@ await page.click('.choice:text-is("Lancer")');
 await page.click('.choice:text-is("Tide")');
 await page.click("text=Create and play");
 await page.waitForSelector("#hud:not([hidden])", { timeout: 15000 });
-await page.keyboard.press("KeyH"); // hide help for cleaner shots
+await page.waitForTimeout(500);
+check((await page.textContent("#objective-text"))?.includes("Awaken the Tide mantle") ?? false, "the first objective points to the shrine");
 
 const we = <T>(fn: string, ...args: unknown[]) => page.evaluate(([f, a]) => (window as any).__we[f as string](...(a as unknown[])), [fn, args] as const) as Promise<T>;
 const self = () => we<any>("self");
@@ -60,6 +61,9 @@ await page.screenshot({ path: `${out}/c2-shrine-prompt.png` });
 await page.keyboard.press("KeyE");
 await page.waitForTimeout(600);
 check((await self()).mantleAwakened === true, "pressing E awakens the mantle");
+check((await page.textContent("#objective-title"))?.includes("Chart the Harbour") ?? false, "the objective moves on to the origin quest");
+const sound = await we<any>("audio");
+check(sound.running && sound.heard.hit > 0 && sound.heard.awaken > 0, `sound follows the action (music: ${sound.mood})`);
 await page.screenshot({ path: `${out}/c3-awakened.png` });
 
 // Reef Wretches on the first island.

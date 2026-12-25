@@ -8,7 +8,8 @@
  */
 import { Client, Callbacks, type Room } from "@colyseus/sdk";
 import {
-  ANCHORS, BossPhase, Buttons, COLOSSUS, ROOM_WORLD, STEP_SECONDS, type CharacterSummary, type Fx,
+  ANCHORS, BossPhase, Buttons, COLOSSUS, FIRST_CLEAR_TOKENS, ROOM_WORLD, STEP_SECONDS, canUse, gearDef,
+  type CharacterSummary, type Fx, type LootMessage,
 } from "@worlds-edge/shared";
 
 const base = (process.argv[2] ?? "http://localhost:2567").replace(/^ws/, "http");
@@ -58,7 +59,7 @@ class Bot {
     await new Promise<void>((r) => Callbacks.get(room).onAdd("players" as never, (_p: unknown, k: unknown) => { if (k === room.sessionId) r(); }, true));
     room.onMessage("fx", (list: Fx[]) => this.fx.push(...list));
     room.onMessage("notice", (t: string) => this.notices.push(t));
-    for (const type of ["party", "party:invite", "ready-check", "transfer", "cleared"]) room.onMessage(type, (m: unknown) => this.messages.push([type, m]));
+    for (const type of ["party", "party:invite", "ready-check", "transfer", "cleared", "gear", "loot"]) room.onMessage(type, (m: unknown) => this.messages.push([type, m]));
     this.input = room.input({ mode: "reliable" });
   }
 
@@ -97,7 +98,7 @@ a.room.send("party:invite", { sessionId: b.room.sessionId });
 check(await until(() => !!b.last("party:invite"), 2000), "invitee receives the invitation");
 b.room.send("party:accept");
 check(await until(() => a.last("party")?.members?.length === 2 && b.last("party")?.members?.length === 2, 2000), "both see a two-member roster");
-check(a.me.party !== "" && a.me.party === b.me.party, "both players carry the same party id");
+check(await until(() => a.me.party !== "" && a.me.party === b.me.party, 1000), "both players carry the same party id");
 
 // Level gate, then ready up at the gate.
 const gate = COLOSSUS.gate;
@@ -234,6 +235,9 @@ for (let tries = 0; tries < 40 && boss().phase !== BossPhase.Cleared; tries++) {
 check(await until(() => boss().phase === BossPhase.Cleared, 3000), "the heart falls and the dungeon is cleared");
 check(await until(() => !!a.last("cleared") && !!b.last("cleared"), 3000), "both players get the clear result");
 check(a.me.xp === Math.min(65535, xpBefore[0] + COLOSSUS.clearXp) && b.me.xp === Math.min(65535, xpBefore[1] + COLOSSUS.clearXp), `each player gets +${COLOSSUS.clearXp} XP exactly once`);
+const hoard = (bot: typeof a) => bot.messages.filter(([t, m]) => t === "loot" && (m as LootMessage).tokens > 0).map(([, m]) => m as LootMessage);
+check(await until(() => hoard(a).length === 1 && hoard(b).length === 1, 2000) && [a, b].every((x) => hoard(x)[0].tokens === FIRST_CLEAR_TOKENS && hoard(x)[0].item), "each player gets their own item and first-clear tokens, once");
+check([a, b].every((x) => canUse(gearDef(hoard(x)[0].item!.id)!, x.character.classId)), "…that their class can use");
 
 // Back to the world, into the same copy, still partied.
 a.room.send("dungeon:leave");

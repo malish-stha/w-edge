@@ -24,7 +24,6 @@ await page.waitForSelector("#char-name");
 await page.fill("#char-name", `Tourist ${tag}`);
 await page.click("text=Create and play");
 await page.waitForSelector("#hud:not([hidden])", { timeout: 15000 });
-await page.keyboard.press("KeyH");
 
 const we = (fn: string, ...args: unknown[]) => page.evaluate(([f, a]) => (window as any).__we[f as string](...(a as unknown[])), [fn, args] as const);
 

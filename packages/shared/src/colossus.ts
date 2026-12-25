@@ -50,8 +50,34 @@ export function partyScale(size: number) {
   return 0.4 + 0.15 * Math.max(1, Math.min(4, size));
 }
 
+/** What each part of the Colossus moves with (see scripts/blender/colossus.py). */
+export type ColossusBone = "root" | "hips" | "chest" | "head";
+/**
+ * Its body: stones from the packs as [bone, model, centre x, bottom y, centre z,
+ * width, top y, depth]. The client draws them on a moving rig; to stand on, they
+ * stay where they are at rest (`solid`), so animation can only lean so far.
+ */
+export const COLOSSUS_BODY: Array<{ bone: ColossusBone; model: string; at: [number, number, number, number, number, number]; solid?: boolean }> = [
+  { bone: "root", model: kh("mountain_C"), at: [-4.5, -20, -1, 4, 6, 5], solid: true },
+  { bone: "root", model: kh("mountain_C"), at: [4.5, -20, -1, 4, 6, 5], solid: true },
+  { bone: "hips", model: kh("mountain_A"), at: [0, 6, -1, 12, 9, 7], solid: true },
+  { bone: "chest", model: kh("mountain_B"), at: [0, 9, -1, 11, 21, 7], solid: true },
+  { bone: "chest", model: kh("mountain_A"), at: [0, 19, -1, 18, 23, 7], solid: true },
+  { bone: "head", model: kh("mountain_C"), at: [0, 23, -0.5, 5, 28, 5], solid: true },
+  // For looks only: mossy shoulders, a heavy brow and a broken crown.
+  { bone: "chest", model: kh("mountain_C_grass"), at: [-10.2, 18.6, -1, 7, 25.4, 7.4] },
+  { bone: "chest", model: kh("mountain_C_grass"), at: [10.2, 18.6, -1, 7, 24.6, 7.4] },
+  { bone: "head", model: kh("rock_single_E"), at: [0, 26.5, 1.6, 5.4, 27.7, 2] },
+  { bone: "head", model: kh("rock_single_C"), at: [-1.9, 27, -1, 1.7, 30.4, 1.7] },
+  { bone: "head", model: kh("rock_single_C"), at: [0.2, 27, -1.6, 2, 31.6, 2] },
+  { bone: "head", model: kh("rock_single_C"), at: [2, 27, -0.8, 1.6, 29.8, 1.6] },
+];
+export function colossusPlacement({ model, at: [cx, minY, cz, sx, maxY, sz] }: (typeof COLOSSUS_BODY)[number]) {
+  return fitToBlock(model, cx - sx / 2, minY, cz - sz / 2, cx + sx / 2, maxY, cz + sz / 2);
+}
+
 /** Models the client's Colossus rig is built from (kept by the asset build). */
-export const COLOSSUS_RIG_MODELS = [kh("mountain_A"), kh("mountain_B"), kh("mountain_C"), kd("wall_cracked")];
+export const COLOSSUS_RIG_MODELS = [...new Set([kh("mountain_A"), kd("wall_cracked"), ...COLOSSUS_BODY.map((b) => b.model)])];
 
 const PLATFORM_RADIUS = 42;
 
@@ -92,12 +118,9 @@ export function getColossusArena(): World {
   const boxes: Box[] = [];
   const placements: Placement[] = [];
 
-  // The Colossus itself: a giant of stone (solid, so a Lancer can dive onto its shoulders and head).
-  for (const side of [-1, 1]) block(boxes, placements, kh("mountain_C"), side * 4.5, -20, -1, 4, 6, 5);
-  block(boxes, placements, kh("mountain_A"), 0, 6, -1, 12, 9, 7);
-  block(boxes, placements, kh("mountain_B"), 0, 9, -1, 11, 21, 7);
-  block(boxes, placements, kh("mountain_A"), 0, 19, -1, 18, 23, 7);
-  block(boxes, placements, kh("mountain_C"), 0, 23, -0.5, 5, 28, 5);
+  // The Colossus itself: a giant of stone (solid, so a Lancer can dive onto its shoulders and head). The client's rig draws it.
+  const body: Placement[] = [];
+  for (const { model, at, solid } of COLOSSUS_BODY) if (solid) block(boxes, body, model, ...at);
   // A broken ledge jutting out below the chest: dive onto it to strike the heart.
   block(boxes, placements, kh("rock_single_E"), 0, 9, 4.5, 8, 11, 4);
 
@@ -123,7 +146,7 @@ export function getColossusArena(): World {
     id: "terrain:arena", name: "Drowned Colossus", pack: "kaykit-medieval-hexagon", plannedPack: "kaykit-medieval-hexagon",
     center: { x: 0, y: 8, z: 0 }, loadRadius: Infinity, always: true, placements,
   };
-  for (const p of placements) boxes.push(...collidersFor(p, "arena"));
+  for (const p of [...body, ...placements]) boxes.push(...collidersFor(p, "arena"));
   cached = {
     boxes,
     areas: [terrain, dressArena(boxes)],

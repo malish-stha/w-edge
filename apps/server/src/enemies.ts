@@ -7,7 +7,7 @@
  * Training dummy: takes hits in the training yard and resets.
  */
 import {
-  ENEMY_KINDS, ENEMY_SIZE, EnemyState, ISLES, SEA_LEVEL, type Fx, type World,
+  ENEMY_KINDS, ENEMY_SIZE, EnemyState, ISLES, SEA_LEVEL, type Fx, type GearStats, type World,
   getWorld, groundHeightAt, isleRadius,
 } from "@worlds-edge/shared";
 import { Enemy, type Player, type WorldState } from "./schema.ts";
@@ -118,6 +118,12 @@ export interface Host {
   fx(e: Fx): void;
   damagePlayer(sid: string, amount: number, knockX: number, knockZ: number, power: number): void;
   awardXp(sid: string, xp: number): void;
+  /** What this player's gear adds. */
+  gear(sid: string): GearStats;
+  /** This player helped bring an enemy down. */
+  slain(sid: string, kind: string, x: number, y: number, z: number): void;
+  /** This player broke an enemy's guard. */
+  guardBroken(sid: string): void;
 }
 
 export interface HitOptions {
@@ -127,7 +133,7 @@ export interface HitOptions {
   weak?: boolean;
 }
 
-export interface HitResult { dealt: number; killed: boolean; blocked: boolean; weak: boolean }
+export interface HitResult { dealt: number; killed: boolean; blocked: boolean; weak: boolean; broke?: boolean }
 
 const angleTo = (fx: number, fz: number, tx: number, tz: number) => Math.atan2(tx - fx, tz - fz);
 function angleDiff(a: number, b: number) {
@@ -200,8 +206,15 @@ export class Enemies {
     return out.sort((a, b) => a[2] - b[2]).map(([id, e]) => [id, e]);
   }
 
-  /** Apply a hit from a player. Health and guard damage are separate. */
+  /** Apply a hit from a player, with their weapon behind it. Health and guard damage are separate. */
   hit(id: string, attacker: string, fromX: number, fromZ: number, health: number, guard: number, opts: HitOptions = {}): HitResult {
+    const gear = this.host.gear(attacker);
+    const res = this.strike(id, attacker, fromX, fromZ, health * gear.health, guard * gear.guard, opts);
+    if (res.broke) this.host.guardBroken(attacker);
+    return res;
+  }
+
+  private strike(id: string, attacker: string, fromX: number, fromZ: number, health: number, guard: number, opts: HitOptions): HitResult {
     const e = this.host.state.enemies.get(id);
     const b = this.brains.get(id);
     const res: HitResult = { dealt: 0, killed: false, blocked: false, weak: false };
@@ -241,12 +254,13 @@ export class Enemies {
     if (e.guard === 0 && e.maxGuard > 0 && e.state !== EnemyState.Stagger && e.kind !== "dummy") {
       e.state = EnemyState.Stagger;
       b.t = 0;
-      broke = true;
+      broke = res.broke = true;
     }
     res.dealt = Math.round(health);
     e.hp = Math.max(0, e.hp - health);
     this.host.fx({
-      t: "hit", x: r1(e.x), y: r1(e.y + ENEMY_SIZE[e.kind].height), z: r1(e.z), n: res.dealt,
+      t: "hit", x: r1(e.x), y: r1(e.y + ENEMY_SIZE[e.kind].height), z: r1(e.z), n: res.dealt, by: attacker,
+      ...(opts.heavy ? { heavy: 1 as const } : {}),
       ...(res.weak ? { weak: 1 as const } : {}), ...(res.blocked ? { blocked: 1 as const } : {}), ...(broke ? { broke: 1 as const } : {}),
     });
 
@@ -258,7 +272,10 @@ export class Enemies {
       const xp = ENEMY_KINDS[e.kind].xp;
       this.host.fx({ t: "kill", x: r1(e.x), y: r1(e.y + 1), z: r1(e.z), xp });
       // Everyone who helped in the last 30 s gets full credit.
-      for (const [sid, at] of b.contributors) if (now - at < 30) this.host.awardXp(sid, xp);
+      for (const [sid, at] of b.contributors) if (now - at < 30) {
+        this.host.awardXp(sid, xp);
+        this.host.slain(sid, e.kind, r1(e.x), r1(e.y + 1), r1(e.z));
+      }
       this.onKilled?.(id, e);
     }
     return res;

@@ -33,6 +33,7 @@ export function describe(c: { origin: string; classId: string; mantle: string })
 
 export class Menus {
   private root = document.getElementById("screen") as HTMLDivElement;
+  onSettings: () => void = () => {};
 
   hide() {
     this.root.hidden = true;
@@ -42,12 +43,17 @@ export class Menus {
   private show(card: HTMLElement, side = false) {
     this.root.hidden = false;
     this.root.classList.toggle("side", side);
+    this.root.classList.toggle("title", !side);
     this.root.replaceChildren(card);
     card.querySelector<HTMLElement>("[autofocus]")?.focus();
   }
 
   private card(...children: Child[]) {
     return h("div", { class: "card" }, h("h1", {}, "World's Edge"), ...children);
+  }
+
+  private settingsLink() {
+    return h("button", { class: "link", onclick: () => this.onSettings() }, "Settings");
   }
 
   loading(text: string) {
@@ -92,7 +98,7 @@ export class Menus {
       !opts.googleSlot && !opts.devLogin ? h("p", { class: "muted" }, "Sign-in isn't set up on this server yet.") : null,
       dev,
       note,
-      h("button", { class: "link", onclick: opts.onSolo }, "Fly solo without signing in"),
+      h("div", { class: "links" }, h("button", { class: "link", onclick: opts.onSolo }, "Fly solo without signing in"), this.settingsLink()),
     ));
     return googleSlot;
   }
@@ -137,7 +143,7 @@ export class Menus {
         ? h("button", { class: "secondary", onclick: opts.onCreate }, "Create character")
         : h("p", { class: "muted" }, `You have the maximum of ${opts.max} characters.`),
       note,
-      h("button", { class: "link", onclick: opts.onSignOut }, "Sign out"),
+      h("div", { class: "links" }, this.settingsLink(), h("button", { class: "link", onclick: opts.onSignOut }, "Sign out")),
     ));
   }
 

@@ -41,6 +41,11 @@ export const Player = schema({
   abilityCooldown: t.float32(),
   ability2Cooldown: t.float32(),
   exploreCooldown: t.float32(),
+  ability5Cooldown: t.float32(),
+  greatCooldown: t.float32(),
+  art1Cooldown: t.float32(),
+  art2Cooldown: t.float32(),
+  art3Cooldown: t.float32(),
   ultCharge: t.float32(),
   giant: t.uint8(),
   technique: t.string(),
@@ -106,6 +111,6 @@ export const MoveInput = schema({
   moveZ: t.int8(),
   yaw: t.float32(),
   pitch: t.float32(),
-  buttons: t.uint16(),
+  buttons: t.uint32(),
 }, "MoveInput");
 export type MoveInput = SchemaType<typeof MoveInput>;

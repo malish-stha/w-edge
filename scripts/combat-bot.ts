@@ -110,6 +110,8 @@ check(me.xp > xpBefore, `killing a wretch gives XP (${xpBefore} → ${me.xp}, le
 // Stand in front of the Hullbreaker: it should charge, then expose its back.
 {
   const hb = enemy("e6");
+  // Bare of any armour found on the way, so the numbers are the creature's own.
+  room.send("gear:equip", { slot: "armour", id: "" });
   const mark = fx.length;
   let sawExposed = false;
   await teleport(hb.x + Math.sin(hb.facing) * 10, hb.y + 0.5, hb.z + Math.cos(hb.facing) * 10);

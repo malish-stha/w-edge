@@ -26,6 +26,15 @@ const REST: Record<string, number> = { hit: 0.035, step: 0.09, kill: 0.05, shot:
 type Voice = (s: Synth, o: AudioNode, t: number, p: number) => void;
 const vary = (k: number) => 1 + (Math.random() - 0.5) * 2 * k;
 
+/** A string plucked: the body of the note, and the nail on it. */
+const pluck = (s: Synth, o: AudioNode, t: number, n: number, gain: number) => {
+  s.tone(o, t, 0.5, { type: "triangle", f0: hz(n), gain, attack: 0.002 });
+  s.tone(o, t, 0.16, { f0: hz(n + 12), gain: gain * 0.4, attack: 0.001 });
+};
+/** Seconds between the notes, then the notes: wave, dance (the jig has its own), laugh, sit, bow, taunt, cheer, point. */
+const EMOTE_NOTES = [[0.11, 74, 78, 81], [0.1, 74], [0.1, 86, 83, 81, 86, 83, 81, 78], [0.2, 69, 66, 62], [0.24, 62, 69, 74, 69], [0.14, 62, 62, 65, 68], [0.12, 74, 78, 81, 86, 86], [0.12, 74, 81]];
+const JIG = [[74, 78, 81, 78], [76, 79, 83, 79], [81, 86, 83, 81], [78, 76, 74, 0]];
+
 /** Every sound effect. `p` is explained where it's used. */
 export const SOUNDS = {
   ...POWERS,
@@ -219,6 +228,19 @@ export const SOUNDS = {
   close: (s, o, t) => { s.noise(o, t, 0.16, { f0: 2200, f1: 600, q: 1.5, gain: 0.11, attack: 0.02 }); s.tone(o, t, 0.14, { type: "triangle", f0: 620, f1: 400, gain: 0.08, attack: 0.005 }); },
   notice: (s, o, t) => { s.bell(o, t, 0.7, hz(81), 0.08, 0.8, 2); s.bell(o, t + 0.09, 0.8, hz(86), 0.06, 0.8, 2); },
   ping: (s, o, t) => { s.bell(o, t, 0.6, hz(86), 0.13, 1, 2); s.bell(o, t + 0.12, 0.8, hz(93), 0.1, 1, 2); },
+  /** A few plucked notes for each emote, by its place on the wheel. */
+  emote: (s, o, t, p) => {
+    const [gap, ...notes] = EMOTE_NOTES[p] ?? EMOTE_NOTES[0];
+    for (const [i, n] of notes.entries()) pluck(s, o, t + 0.12 + i * gap, n, 0.2);
+  },
+  /** One bar of a jig (p: 0 to 3), at 150 beats to the minute. */
+  jig: (s, o, t, p) => {
+    for (const [i, n] of JIG[p % 4].entries()) if (n) pluck(s, o, t + i * 0.2, n, i ? 0.15 : 0.2);
+    for (const [i, n] of [38, p === 2 ? 43 : 45].entries()) { s.tone(o, t + i * 0.4, 0.3, { type: "triangle", f0: hz(n + 12), gain: 0.22, attack: 0.004 }); s.noise(o, t + i * 0.4 + 0.2, 0.05, { type: "highpass", f0: 5200, gain: 0.05, attack: 0.002 }); }
+    // The two claps in the steps.
+    if (p === 2) for (const at of [0.4]) s.noise(o, t + at, 0.09, { f0: 1500, q: 0.9, gain: 0.5, attack: 0.001 });
+    if (p === 3) s.noise(o, t, 0.09, { f0: 1500, q: 0.9, gain: 0.5, attack: 0.001 });
+  },
   /** A blow you landed. p: 0 normal, 1 weak point. */
   tick: (s, o, t, p) => { s.tone(o, t, 0.05, { type: "square", f0: p ? 2100 : 1500, gain: p ? 0.06 : 0.035, attack: 0.001 }); },
 } satisfies Record<string, Voice>;

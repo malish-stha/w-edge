@@ -268,14 +268,21 @@ export class Effects {
   // --- Hits -------------------------------------------------------------------
 
   /** A blow lands on a monster. */
-  hit(x: number, y: number, z: number, o: { weak?: boolean; blocked?: boolean; broke?: boolean; heavy?: boolean }) {
-    const p = this.particles;
+  /** `cut`: the way the blade was going, when it was a blade. */
+  hit(x: number, y: number, z: number, o: { weak?: boolean; blocked?: boolean; broke?: boolean; heavy?: boolean; cut?: { x: number; y: number; z: number } | null }) {
+    const p = this.particles, c = o.cut;
+    if (c && !o.blocked) {
+      // One clean line through them, and what was knocked loose flies on the way the blade went.
+      const l = o.heavy ? 2 : 1.35;
+      p.line(x - c.x * l, y - c.y * l, z - c.z * l, x + c.x * l, y + c.y * l, z + c.z * l, "#ffffff", o.heavy ? 0.13 : 0.085, 0.13);
+      p.burst({ x, y, z, count: 9, hex: "#fff4d6", hex2: "#ffb066", shape: "streak", dir: [c.x, c.y + 0.15, c.z], spread: 0.35, speed: 15, size: 0.07, life: 0.32, gravity: 12, drag: 2.2 });
+    }
     if (o.blocked) {
       p.burst({ x, y, z, count: 9, hex: "#cfe3f2", hex2: "#ffd98a", shape: "streak", speed: 9, size: 0.05, life: 0.28, gravity: 14, drag: 2 });
       p.burst({ x, y, z, count: 1, hex: "#cfe3f2", shape: "glint", speed: 0, size: 0.9, life: 0.16 });
     } else {
       const hot = o.weak ? "#ffcf4a" : "#ffb066", big = o.weak || o.heavy;
-      p.burst({ x, y, z, count: big ? 26 : 15, hex: hot, hex2: "#fff4d6", shape: "streak", speed: big ? 17 : 12, size: big ? 0.085 : 0.06, life: 0.34, gravity: 16, drag: 2.4 });
+      p.burst({ x, y, z, count: big ? 26 : c ? 8 : 15, hex: hot, hex2: "#fff4d6", shape: "streak", speed: big ? 17 : 12, size: big ? 0.085 : 0.06, life: 0.34, gravity: 16, drag: 2.4 });
       // Heavy blows get an inked star instead of a glow.
       if (!o.heavy) {
         p.burst({ x, y, z, count: 1, hex: hot, shape: "glint", speed: 0, size: big ? 2.6 : 1.7, life: 0.17 });
@@ -647,9 +654,10 @@ export class Effects {
       this.star(ev.x + dx * 1.1, ev.y + 0.2, ev.z + dz * 1.1, 0.9, "#ffd36b", 0.14);
       return;
     }
+    // The cut itself is drawn by the blade (blade-trail.ts). Here: what it does to everything else.
     const hex = ev.charged ? (MANTLE_HEX[ev.mantle] ?? "#ffd36b") : ev.classId === "saber" ? "#a8e4ff" : ev.classId === "lancer" ? "#ffd99a" : "#ffe6b3";
     const fx = Math.sin(ev.facing), fz = Math.cos(ev.facing), grow = ev.charged ? 1.3 : 1;
-    if (ev.classId === "lancer" && ev.combo !== 3) {
+    if (ev.thrust) {
       // A thrust: speed lines converge on the point.
       const reach = 3.6 * grow;
       for (let i = 0; i < 7; i++) {
@@ -665,10 +673,8 @@ export class Effects {
       this.particles.burst({ x: ev.x + fx * 1.4, y: ev.y, z: ev.z + fz * 1.4, count: 12, hex: "#7fe8ff", hex2: "#ffffff", shape: "streak", dir: [fx, 0.1, fz], spread: 0.6, speed: 12, size: 0.06, life: 0.3 });
       return;
     }
-    const tilt = ev.classId === "lancer" ? 0.12 : big ? (ev.classId === "saber" ? 1.35 : -0.25) : ev.combo === 2 ? -0.5 : 0.5;
-    if (!big) { this.slash(ev.x + fx * 0.3, ev.y, ev.z + fz * 0.3, ev.facing, tilt, 2.6 * grow, hex, 0.26, ev.combo === 2); return; }
+    if (!big) { this.particles.burst({ x: ev.x + fx * 0.6, y: ev.y - 1.05, z: ev.z + fz * 0.6, count: 5, hex: "#d9cbb4", shape: "puff", dir: [fx, 0.25, fz], spread: 0.7, speed: 3, size: 0.26, life: 0.4, alpha: 0.35 }); return; }
     const vivid = ev.charged ? hex : ev.classId === "saber" ? "#4fb4ff" : ev.classId === "lancer" ? "#ffb43d" : "#ff9a4a";
-    this.slash(ev.x + fx * 0.5, ev.y + (ev.classId === "saber" ? 0.35 : 0), ev.z + fz * 0.5, ev.facing, tilt, (ev.classId === "lancer" ? 4.6 : 3.7) * grow, vivid, 0.38, ev.classId !== "saber", true);
     if (ev.classId !== "lancer") this.later(0.045, () => { this.crack(ev.x + fx * 2.4, ev.y - 1.15, ev.z + fz * 2.4, 1.7, vivid, 1.2); this.rubble(ev.x + fx * 2.4, ev.y - 1.1, ev.z + fz * 2.4, 5, { radius: 0.5, speed: 7, size: 0.18 }); });
   }
 

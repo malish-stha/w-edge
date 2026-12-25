@@ -37,12 +37,15 @@ export class Input {
   /** Player settings. */
   sensitivity = 1;
   invertY = false;
+  /** While something else follows the mouse (the emote wheel): it takes the moves, the buttons and the numbers. */
+  borrowed: { move(dx: number, dy: number): void; button(n: number): void; digit(n: number): void } | null = null;
 
   constructor(private canvas: HTMLCanvasElement) {
     window.addEventListener("keydown", (e) => {
       if (e.repeat) return;
       // Typing in a form field (character name, etc.) isn't game input.
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (this.borrowed && /^Digit[1-9]$/.test(e.code)) { this.borrowed.digit(+e.code[5]); e.preventDefault(); return; }
       if (e.code === "Space") this.jumpQueued = true;
       if (e.code === "KeyQ") this.dodgeQueued = true;
       if (e.code === "Digit1") this.abilityQueued = true;
@@ -70,7 +73,7 @@ export class Input {
       this.keys.add(e.code);
       this.emit(e.code);
       // Keep the page from scrolling or the browser from acting on game keys.
-      if (this.locked && ["Space", "ControlLeft", "KeyW", "KeyS", "KeyA", "KeyD", "KeyQ", "KeyC", "KeyE", "KeyF", "KeyR", "KeyK", "KeyI", "KeyG", "KeyV", "Tab", "Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7", "Digit8", "Digit9", "KeyZ", "KeyX", "KeyB", "ShiftLeft", "ShiftRight"].includes(e.code)) {
+      if (this.locked && ["Space", "ControlLeft", "KeyW", "KeyS", "KeyA", "KeyD", "KeyQ", "KeyC", "KeyE", "KeyF", "KeyR", "KeyK", "KeyI", "KeyG", "KeyV", "KeyJ", "Backquote", "Tab", "Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7", "Digit8", "Digit9", "KeyZ", "KeyX", "KeyB", "ShiftLeft", "ShiftRight"].includes(e.code)) {
         e.preventDefault();
       }
     });
@@ -81,6 +84,7 @@ export class Input {
     canvas.addEventListener("contextmenu", (e) => e.preventDefault());
     // Left button attacks (holding it keeps the combo going); right button runs class mechanic / guard; middle pings.
     canvas.addEventListener("mousedown", (e) => {
+      if (this.borrowed && this.locked) { e.preventDefault(); this.borrowed.button(e.button); return; }
       if (document.pointerLockElement !== this.canvas) return;
       if (e.button === 0) { this.attackQueued = true; this.mouseDown = true; }
       else if (e.button === 1) { e.preventDefault(); this.emit("MiddleMouse"); }
@@ -92,6 +96,7 @@ export class Input {
       else if (e.button === 2) this.secondaryDown = false;
     });
     document.addEventListener("mousemove", (e) => {
+      if (this.borrowed && this.locked) { this.borrowed.move(e.movementX, e.movementY); return; }
       if (document.pointerLockElement !== this.canvas) return;
       const sensitivity = 0.0022 * this.sensitivity, up = this.invertY ? -1 : 1;
       this.yaw += e.movementX * sensitivity;

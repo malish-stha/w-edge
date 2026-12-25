@@ -5,9 +5,13 @@ import { CreateDisc } from "@babylonjs/core/Meshes/Builders/discBuilder.js";
 import { CreateTorus } from "@babylonjs/core/Meshes/Builders/torusBuilder.js";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial.js";
 import { Color3 } from "@babylonjs/core/Maths/math.color.js";
-import { FINISHER_WINDUP, Mode, SEA_LEVEL, WINDUP, groundHeightAt, type SkillFxKind, type World } from "@worlds-edge/shared";
+import { Mode, SEA_LEVEL, WINDUP, groundHeightAt, type SkillFxKind, type World } from "@worlds-edge/shared";
 import type { PlayerView } from "../session.ts";
-import { PowerPose, type MoveName } from "./power-moves.ts";
+import { Matrix, Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector.js";
+import { BladeTrail } from "./blade-trail.ts";
+import { GUARDS } from "./combos.ts";
+import { MOMENTS, type MomentName } from "./moments.ts";
+import { PowerPose, REST, windupOf, type MoveName, type Pose, type SwingName } from "./power-moves.ts";
 import { Cape, ELBOW, KNEE, GOLD, LEATHER_DARK, STEEL, STEEL_DARK, buildHero } from "./hero.ts";
 import { Sculpt } from "./sculpt.ts";
 
@@ -16,6 +20,10 @@ interface MatOptions { alpha?: number; glow?: number; twoSided?: boolean }
 /** Shared, frozen materials: characters with the same colours reuse them. */
 /** How much of the body's lean the legs take back, so planted feet stay down (as in scripts/blender/signatures.py). */
 const LEAN = 0.95;
+/** The bow upright when the arm that holds it is straight out to the side. */
+const BOW_LEVEL = Math.PI / 2 - 0.16;
+/** Hilt and point of each class's blade, up from the fist. The mark in the air reaches a little past the steel. */
+const BLADES: Record<string, [number, number]> = { saber: [0.3, 1.42], vanguard: [0.12, 1.08], lancer: [1.05, 2.2] };
 const materials = new Map<string, StandardMaterial>();
 export function mat(scene: Scene, hex: string, { alpha = 1, glow = 0.25, twoSided = false }: MatOptions = {}): StandardMaterial {
   const key = `${hex}/${alpha}/${glow}/${twoSided}`;
@@ -40,6 +48,32 @@ function shortestAngle(from: number, to: number) {
   return d;
 }
 
+const CUTS: ReadonlySet<string> = new Set(["saber-1", "saber-2", "vanguard-1", "lancer-2", "saber-1b", "saber-2b", "vanguard-1b", "lancer-1b", "lancer-2b"]);
+/** Moments that end when they walk off, and how far in each must be first. */
+const STANDING: Partial<Record<MomentName, number>> = {
+  land: 0, "land-hard": 0.2, skid: 0.1, "reel-f": 0.1, "reel-b": 0.1, rise: 0.55, kneel: 0, cheer: 0, deflect: 0.1, brace: 0.1,
+  "idle-stretch": 0, "idle-saber": 0, "idle-lancer": 0, "idle-vanguard": 0, "idle-archer": 0,
+  wave: 0, dance: 0, laugh: 0, sit: 0, bow: 0, taunt: 0, point: 0,
+};
+/** What they need both hands for: weapons go on the back, or down on the ground beside them. */
+const HANDS_FREE: ReadonlySet<string> = new Set(["wave", "dance", "laugh", "bow", "taunt", "point"]);
+type Place = "back" | "ground";
+type Spot = { at: [number, number, number]; turn: [number, number, number] };
+/** `back` is measured from the hips, `ground` from the feet. */
+const PUT: Record<string, Record<Place, Spot>> = {
+  sword: { back: { at: [0.3, 0.52, -0.3], turn: [3.67, Math.PI / 2, 0] }, ground: { at: [0.72, 0.05, -0.35], turn: [0, Math.PI / 2 + 0.2, Math.PI / 2] } },
+  spear: { back: { at: [-0.24, -0.33, -0.32], turn: [0.47, Math.PI / 2, 0] }, ground: { at: [0.78, 0.05, -0.55], turn: [0, Math.PI / 2 + 0.08, Math.PI / 2] } },
+  bow: { back: { at: [0, 0.14, -0.3], turn: [0.55, Math.PI / 2, 0] }, ground: { at: [0.75, 0.05, 0.25], turn: [0, Math.PI / 2 + 0.2, Math.PI / 2] } },
+  shield: { back: { at: [0, 0.12, -0.36], turn: [0, -Math.PI / 2, 0] }, ground: { at: [-0.95, 0.08, 0.1], turn: [0, 0.4, -Math.PI / 2] } },
+};
+/** What is done with the face of the shield. */
+const SHIELDED: ReadonlySet<string> = new Set(["breakwater", "vanguard-2", "vanguard-2b", "brace"]);
+const ONE = Vector3.One();
+const M = Array.from({ length: 6 }, () => new Matrix());
+const EDGE: Record<string, string> = { saber: "#8fd8ff", lancer: "#ffd48a", vanguard: "#ffdc9c" };
+const FINISH_EDGE: Record<string, string> = { saber: "#4fb4ff", lancer: "#ffb43d", vanguard: "#ff9a4a" };
+const MANTLE_EDGE: Record<string, string> = { storm: "#7fc8ff", tide: "#3fe0d8", titan: "#ff9b3d" };
+
 const damp = (current: number, target: number, rate: number, dt: number) =>
   current + (target - current) * (1 - Math.exp(-rate * dt));
 
@@ -63,6 +97,8 @@ export function lookKey(l: CharacterLook) {
 export interface SwingEvent {
   classId: string;
   combo: number;
+  /** The point leads, rather than the edge. */
+  thrust: boolean;
   /** A finishing blow is reported twice: as it winds up, and as it comes down. */
   coil?: number;
   x: number; y: number; z: number;
@@ -108,10 +144,9 @@ export class CharacterRig {
   private walkPhase = 0;
   private time = 0;
   private lastAttackTime = 0;
+  /** 0–1: how far a runner's legs are their own during a blow. */
+  private stride = 0;
   private lastCombo = 0;
-  private swingAnim = 0;
-  private swingDur = 0.44;
-  private activeCombo = 1;
   private combatHold = 0;
   private lastMode: number = Mode.Ground;
   private lastVy = 0;
@@ -122,11 +157,43 @@ export class CharacterRig {
   private blinkTime = 0;
   private lastTeleportCd = 0;
   private castTime = 0;
-  /** Finishing blows, mantle skills and ultimates take over the whole body. */
+  /** Every blow, mantle skill and ultimate takes over the whole body. */
   readonly power = new PowerPose();
   /** Seconds until a finishing blow comes down. */
   private cutIn = -1;
+  /** Which blow of the combo they are on. */
+  private blow = 1;
   private tempestTime = 0;
+  /** Dodges, landings, falls, cheers: whatever isn't a blow, and gives way to one. */
+  readonly moment = new PowerPose();
+  /** Dodging, but it isn't known yet which way. */
+  private dodging = 0;
+  /** They go on looking the way they were: a dodge back or aside keeps its eyes on the enemy until they move on. */
+  private holdFacing = false;
+  private lastDown = 0;
+  /** Seconds since they last ran flat out. */
+  private sinceSprint = 9;
+  /** Seconds with nothing to do, and when they'll find something. */
+  private idle = 0;
+  private restless = 5 + Math.random() * 6;
+  private fidgets = Math.random() < 0.5 ? 0 : 1;
+  /** Where they are glancing, standing about. */
+  private glance = 0;
+  private glanceFor = 0;
+  /** Knocked by a blow, or sinking into a landing: springs laid over whatever else they are doing. */
+  private knock = { x: 0, z: 0, v: 0, k: 0 };
+  private dip = { k: 0, v: 0 };
+  /** Which string of three the next blows are from. */
+  private second = true;
+  /** The last emote seen to begin (−1: they have only just come into view). */
+  private emoteSeen = -1;
+  private emoting = false;
+  /** Where the weapons are, and 0–1 for how much of them is showing while they change place. */
+  private kept: Place | "hand" = "hand";
+  private shown = 1;
+  private readonly kit: Array<{ node: TransformNode; hand: TransformNode; at: Vector3; put: Record<Place, Spot> }> = [];
+  /** Where the friend is who they are helping up. */
+  helping: { x: number; z: number } | null = null;
   private giantAura: Mesh;
   private tempestCrown: Mesh;
   private streakAccum = 0;
@@ -304,6 +371,9 @@ export class CharacterRig {
       }
     }
 
+    for (const [put, tool] of Object.entries({ sword: this.sword, spear: this.spear, bow: this.bow, shield: this.shield })) if (tool) this.kit.push({ node: tool, hand: tool.parent as TransformNode, at: tool.position.clone(), put: PUT[put] });
+    if (BLADES[look.classId]) this.mark = new BladeTrail(scene);
+
     // --- Cloth that follows the wind ---------------------------------------------------
     this.cape = new Cape(scene, this.body, look.outfit, look.classId === "archer" ? 0.8 : 1.0);
     this.meshes.push(this.cape.mesh);
@@ -366,17 +436,128 @@ export class CharacterRig {
     return -low;
   }
 
+  /** Throw one blow of the combo. Says how long it winds up. */
+  swing(combo: number, p: { mantle: string; classCharge: number; giant: boolean }): number {
+    this.blow = combo;
+    this.combatHold = 1.6;
+    this.takeUp("hand", true);
+    if (combo === 1) this.second = !this.second;
+    const name = `${this.classId}-${combo}${this.second ? "b" : ""}` as SwingName, windup = windupOf(name);
+    // A power that is still winding up keeps the body; anything already spent gives it back.
+    if (this.power.active && !this.power.combo && this.power.t > 0) this.power.stop();
+    if (!this.power.active || this.power.combo) this.power.start(name, windup, true);
+    // A cut is seen (and heard) from the start of its arc; a thrust or a bash when it gets there.
+    this.cutIn = Math.max(0.001, windup - (this.classId === "archer" ? 0 : CUTS.has(name) || combo === 3 ? 0.045 : 0.014));
+    const charged = p.classCharge > 0 || p.giant;
+    this.mark?.begin(charged ? MANTLE_EDGE[p.mantle] ?? "#ffd36b" : (combo === 3 ? FINISH_EDGE : EDGE)[this.classId] ?? "#ffffff", combo === 3, CharacterRig.graded);
+    return windup;
+  }
+
+  /** Do something between the blows, unless a blow or a power has the body. */
+  play(name: MomentName) {
+    if (this.power.active && name !== "down") return;
+    if (this.moment.name === "down" && name !== "rise") return;
+    this.moment.start(name, windupOf(name), true);
+  }
+
+  /** Move the weapons, to wherever is wanted of them. */
+  private takeUp(place: Place | "hand", now = false) {
+    if (this.kept === place) return;
+    this.kept = place; this.shown = now ? 1 : 0;
+    for (const { node, hand, at } of this.kit) {
+      node.parent = place === "hand" ? hand : place === "back" ? this.body : this.root;
+      node.position.copyFrom(at); node.rotation.setAll(0); node.scaling.setAll(Math.max(0.01, this.shown));
+    }
+  }
+
+  /** Put the weapons away for as long as an emote wants both hands: they shrink out of one place and into the other. */
+  private putAway(p: PlayerView, dt: number) {
+    const name = this.moment.goingOff ? "" : this.moment.name ?? "";
+    const want = name === "sit" ? "ground" : HANDS_FREE.has(name) ? "back" : "hand";
+    // Needed in earnest, they are simply there.
+    if (this.kept !== "hand" && (this.power.active || p.guarding || p.attackTime > 0)) this.takeUp("hand", true);
+    else if (want !== this.kept) { if ((this.shown -= dt / 0.09) <= 0) this.takeUp(want); }
+    else this.shown = Math.min(1, this.shown + dt / 0.12);
+    for (const { node } of this.kit) node.scaling.setAll(Math.max(0.01, this.shown));
+  }
+
+  /** For filming: the next combo is from the second string. */
+  nextString() { this.second = false; }
+
+  /** Raise a cheer, if they are standing about. */
+  cheer() { if (this.lastMode === Mode.Ground && this.lastDown <= 0) this.play("cheer"); }
+
+  /** Struck by something that pushes along (x, z) in the world; `share` is how much of their health it took. */
+  flinch(x: number, z: number, share: number) {
+    const l = Math.hypot(x, z) || 1, s = Math.sin(this.facing), c = Math.cos(this.facing);
+    this.knock = { x: (x * c - z * s) / l, z: (x * s + z * c) / l, v: 0, k: 0.45 + Math.min(0.55, share * 3) };
+    this.combatHold = Math.max(this.combatHold, 1);
+    if (share > 0.08 && this.still && !this.moment.active) this.play(this.knock.z < 0 ? "reel-f" : "reel-b");
+  }
+  private still = true;
+
+  /** Follow the blade through the time since the last frame, in steps small enough that a fast cut stays a curve. */
+  private sweep(dt: number) {
+    const mark = this.mark, tool = this.sword ?? this.spear, reach = BLADES[this.classId];
+    if (!mark || !tool || !reach) return;
+    mark.tick(dt);
+    this.root.computeWorldMatrix(true);
+    const base = this.root.position, now = { x: base.x, y: base.y, z: base.z, by: this.body.position.y, bz: this.body.position.z }, was = this.wasAt;
+    this.wasAt = now;
+    const t = this.power.t;
+    if (was && dt > 0 && this.power.combo && t - dt < 0.3 && Math.hypot(now.x - was.x, now.y - was.y, now.z - was.z) < 3) {
+      const steps = Math.max(1, Math.min(16, Math.ceil(dt / 0.0016))), root = this.root.getWorldMatrix(), size = this.body.scaling;
+      for (let i = 1; i <= steps; i++) {
+        const k = i / steps, ago = dt * (1 - k), at = t - ago;
+        this.power.at(at, this.probe);
+        const q = this.probe;
+        Matrix.ComposeToRef(ONE, Quaternion.RotationYawPitchRoll(0, q.grip - q.eR, 0), tool.position, M[0]);
+        Matrix.ComposeToRef(ONE, Quaternion.RotationYawPitchRoll(0, q.eR, 0), this.foreR.position, M[1]);
+        Matrix.ComposeToRef(ONE, Quaternion.RotationYawPitchRoll(0, q.aRx, q.aRz), this.armR.position, M[2]);
+        const run = 1 - 0.4 * this.stride;
+        Matrix.ComposeToRef(size, Quaternion.RotationYawPitchRoll(q.yaw * run, q.pitch, q.roll), new Vector3(0, was.by + (now.by - was.by) * k, was.bz + (now.bz - was.bz) * k), M[3]);
+        M[0].multiplyToRef(M[1], M[4]); M[4].multiplyToRef(M[2], M[5]); M[5].multiplyToRef(M[3], M[4]); M[4].multiplyToRef(root, M[5]);
+        const hilt = Vector3.TransformCoordinates(new Vector3(0, reach[0], 0), M[5]), point = Vector3.TransformCoordinates(new Vector3(0, reach[1], 0), M[5]);
+        const back = 1 - k;
+        for (const v of [hilt, point]) { v.x -= (now.x - was.x) * back; v.y -= (now.y - was.y) * back; v.z -= (now.z - was.z) * back; }
+        const pace = this.point ? Vector3.Distance(point, this.point) / (dt / steps) : 0;
+        // Only the cut leaves a mark: not the wind-up, nor the way back to guard. A thrust has its own lines, and a shield no edge.
+        const cuts = this.blow === 3 ? at > -0.055 && at < 0.26 : at > -0.036 && at < 0.1 && CUTS.has(this.power.name!);
+        const strength = cuts ? smooth((pace - 9) / 16) : 0;
+        if (strength > 0 || this.cutting) mark.add(hilt, point, this.cutting ? strength : 0, ago);
+        this.cutting = strength > 0;
+        if (this.point && at <= 0.02 && pace > 9) this.cut = point.subtract(this.point).normalize();
+        this.point = point;
+      }
+    } else this.point = null;
+    mark.draw();
+  }
+  /** Painted for the low, or lit for the high, quality settings (see `Effects`). */
+  static graded = true;
+  private readonly probe: Pose = { ...REST };
+  private wasAt: { x: number; y: number; z: number; by: number; bz: number } | null = null;
+  private point: Vector3 | null = null;
+  private cutting = false;
+  /** Which way the point was going as the last blow landed. */
+  cut: Vector3 | null = null;
+  private mark?: BladeTrail;
+
   update(p: PlayerView, dt: number, world: World, onSwing?: (ev: SwingEvent) => void, onFlight?: (ev: FlightFxEvent) => void) {
     this.time += dt;
     const safeDt = Math.max(0.001, dt);
     const hSpeed = Math.hypot(p.vx, p.vz);
     const speed = Math.hypot(p.vx, p.vy, p.vz);
 
+    const went = { x: p.x - this.root.position.x, z: p.z - this.root.position.z };
     this.root.position.set(p.x, p.y, p.z);
+    this.moments(p, dt, hSpeed, went);
+    this.putAway(p, dt);
     const targetScale = p.giant ? 1.85 : 1;
     const sc = damp(this.root.scaling.x, targetScale, 8, dt);
     this.root.scaling.set(sc, sc, sc);
-    this.facing += shortestAngle(this.facing, p.facing) * (1 - Math.exp(-12 * dt));
+    // A blow turns them to face it at once.
+    const facing = this.helping && this.moment.name === "kneel" ? Math.atan2(this.helping.x - p.x, this.helping.z - p.z) : p.facing;
+    if (!this.holdFacing) this.facing += shortestAngle(this.facing, facing) * (1 - Math.exp(-(this.power.combo && this.power.t < 0.03 ? 60 : 12) * dt));
     this.root.rotation.y = this.facing;
     const turnRate = shortestAngle(this.prevFacing, p.facing) / safeDt;
     this.prevFacing = p.facing;
@@ -385,6 +566,7 @@ export class CharacterRig {
     const wasFlying = this.lastMode === Mode.Flight || this.lastMode === Mode.Dive;
     if (isFlying && !wasFlying) {
       this.takeoffTime = 0.42;
+      if (p.downTime <= 0) this.play("takeoff");
       onFlight?.({ kind: "takeoff", x: p.x, y: p.y + 0.35 * sc, z: p.z, vx: p.vx, vy: p.vy, vz: p.vz, facing: p.facing, mantle: p.mantle });
     }
     this.takeoffTime = Math.max(0, this.takeoffTime - dt);
@@ -397,6 +579,7 @@ export class CharacterRig {
     if (crater || (p.mode === Mode.Ground && this.lastMode !== Mode.Ground && this.lastMode >= 0 && this.craterRest <= 0)) {
       onFlight?.({ kind: crater ? "crater" : "land", x: p.x, y: crater ? floor : p.y, z: p.z, vx: p.vx, vy: this.lastVy, vz: p.vz, facing: p.facing, mantle: p.mantle });
     }
+    if (p.mode === Mode.Ground && this.lastMode !== Mode.Ground && !crater && p.downTime <= 0) this.touchDown(-this.lastVy, hSpeed);
     this.lastVy = p.vy;
 
     if (p.dodgeTime > 0 && this.lastDodgeTime <= 0) {
@@ -441,26 +624,18 @@ export class CharacterRig {
 
     // Detect newly started attack swing for crisp weapon-arc VFX and full swing curve.
     if (p.attackTime > 0 && (this.lastAttackTime <= 0 || p.attackTime > this.lastAttackTime + 0.05 || p.attackCombo !== this.lastCombo)) {
-      const combo = this.activeCombo = p.attackCombo || 1;
-      this.swingDur = this.classId === "archer" ? (combo === 3 ? 0.5 : 0.62) : 0.46;
-      this.swingAnim = this.swingDur;
-      this.combatHold = 0.85;
-      const coil = combo === 3 ? FINISHER_WINDUP[this.classId] ?? 0.15 : 0;
-      if (this.power.active && this.power.t > 0) this.power.stop();
-      if (coil && this.classId !== "archer" && !this.power.active) this.power.start(`finisher-${this.classId}` as MoveName, coil, true);
-      this.cutIn = coil ? coil - 0.045 : -1;
-      onSwing?.({
-        classId: this.classId, combo, coil: coil || undefined, x: p.x, y: p.y + 1.15 * sc, z: p.z,
+      const combo = p.attackCombo || 1, coil = combo === 3 ? this.swing(3, p) : (this.swing(combo, p), 0);
+      if (coil) onSwing?.({
+        classId: this.classId, combo, coil, thrust: false, x: p.x, y: p.y + 1.15 * sc, z: p.z,
         facing: p.facing, mantle: p.mantle, charged: p.classCharge > 0 || p.giant,
       });
     }
     if (this.cutIn >= 0 && (this.cutIn -= dt) < 0 && p.downTime <= 0) {
       onSwing?.({
-        classId: this.classId, combo: 3, x: p.x, y: p.y + 1.15 * sc, z: p.z,
+        classId: this.classId, combo: this.blow, thrust: this.classId === "lancer" && this.blow < 3 && !CUTS.has(this.power.name ?? ""), x: p.x, y: p.y + 1.15 * sc, z: p.z,
         facing: p.facing, mantle: p.mantle, charged: p.classCharge > 0 || p.giant,
       });
     }
-    this.swingAnim = Math.max(0, this.swingAnim - dt);
     this.combatHold = Math.max(0, this.combatHold - dt);
     this.lastAttackTime = p.attackTime;
     this.lastCombo = p.attackCombo;
@@ -575,7 +750,7 @@ export class CharacterRig {
 
     // Aerial combat/casting lifts the torso into forward flight poise so attacks aim ahead, not into the ground.
     const airAiming = this.classId === "archer" && p.classCooldown > 0.1;
-    const isAttacking = this.swingAnim > 0 || p.attackTime > 0;
+    const isAttacking = (this.power.combo && this.power.t < 0.25) || p.attackTime > 0;
     const inCombat = isAttacking || p.guarding || airAiming || this.combatHold > 0;
     const airCombat = isFlying && p.downTime <= 0 && (inCombat || this.castTime > 0);
     if (airCombat) {
@@ -586,116 +761,7 @@ export class CharacterRig {
       capeLift = Math.max(capeLift, 0.78);
     }
 
-    if (this.swingAnim > 0 && p.downTime <= 0) {
-      const s = Math.max(0, Math.min(1, 1 - this.swingAnim / this.swingDur));
-      const combo = this.activeCombo;
-      armRate = 30;
-      elbowL = elbowR = 0;
-      // Plant the feet and lunge into the blow.
-      const lunge = Math.sin(Math.min(1, s * 1.5) * Math.PI);
-      if (p.mode === Mode.Ground && hSpeed < 4) { legStagger = Math.max(legStagger, 0.75 * lunge); kneeL = 0.55 * lunge; kneeR = 0.12; bob -= 0.07 * lunge; }
-      switch (this.classId) {
-        case "archer": {
-          // True archery: left shoulder aimed straight at target (+bodyYaw = 1.35), bow dead ahead, right hand touches string & draws straight back to jaw.
-          bodyYaw = 1.35;
-          armLX = -0.12;
-          armLZ = -1.48;
-          bowRotX = Math.PI / 2;
-          bowRotZ = Math.PI / 2 - 0.16;
-          if (!isFlying) { legSwing = -0.22; bob += 0.02; }
-          const e = this.swingDur - this.swingAnim, draw = FINISHER_WINDUP.archer;
-          const s = combo === 3 ? (e < draw ? 0.12 + 0.6 * (e / draw) : 0.72 + 0.28 * Math.min(1, (e - draw) / 0.3)) : e < 0.2 ? 0.72 + 1.4 * e : 0.2 * Math.min(1, (e - 0.2) / 0.3);
-          if (combo === 3 && e < draw) bodyPitch -= 0.12;
-          if (s < 0.2) {
-            // Right hand reaches across chest right onto the bowstring/nock
-            const t = smooth(s / 0.2);
-            bowPull = 0;
-            showArrow = true;
-            armRX = -1.45;
-            armRZ = -1.05 - t * 0.45;
-          } else if (s < 0.72) {
-            // Taut draw: right hand pulls string & nock straight back along arrow line to jaw anchor
-            const t = smooth((s - 0.2) / 0.52);
-            bowPull = t;
-            showArrow = true;
-            armRX = -1.45 + t * 0.48;
-            armRZ = -1.5 + t * 0.34;
-            armRate = 38;
-          } else {
-            // Arrow loosed: string twangs and draw hand snaps into follow-through
-            const t = (s - 0.72) / 0.28;
-            bowPull = Math.max(0, (1 - t * 3.5) * Math.cos(t * 26) * 0.42);
-            showArrow = false;
-            armRX = -0.97 + smooth(Math.min(1, t * 2)) * 0.35;
-            armRZ = -1.16 + smooth(Math.min(1, t * 2)) * 0.42;
-          }
-          break;
-        }
-        case "saber": {
-          {
-            // Forehand (1) & backhand (2) diagonal cuts with blade extending forward in the slash plane
-            const dir = combo === 2 ? -1 : 1;
-            const coil = s < 0.22 ? smooth(s / 0.22) : 1;
-            const cut = s < 0.22 ? 0 : smooth((s - 0.22) / 0.36);
-            bodyYaw = dir * (0.58 * coil - 1.32 * cut);
-            armRX = -1.35 - 0.25 * coil + 0.35 * cut;
-            armRZ = dir * (1.18 * coil - 2.25 * cut);
-            armLX = -0.55;
-            armLZ = -0.45;
-            elbowR = -0.7 * coil * (1 - cut);
-            elbowL = -0.9;
-            swordRotX = 2.75;
-            swordRotZ = dir * 0.45;
-            if (isFlying) bodyRoll += dir * 0.38 * Math.sin(cut * Math.PI);
-          }
-          break;
-        }
-        case "lancer": {
-          {
-            // Two-step chambered spear thrust at chest height: pull back -> lunge & extend dead-ahead -> recover
-            const coil = s < 0.24 ? smooth(s / 0.24) : 1;
-            const thrust = s < 0.24 ? 0 : s < 0.56 ? smooth((s - 0.24) / 0.32) : 1 - 0.35 * smooth((s - 0.56) / 0.44);
-            bodyYaw = -0.72 * coil + 0.95 * thrust;
-            bodyPitch += 0.16 * thrust;
-            armRX = -0.72 - 1.05 * thrust;
-            armRZ = 0.06;
-            armLX = -1.15 * coil + 1.45 * thrust;
-            armLZ = 0.42 * (1 - thrust);
-            spearRotX = Math.PI * (0.9 + 0.04 * thrust);
-            spearY = -0.25 - 1.1 * thrust;
-          }
-          break;
-        }
-        case "vanguard": {
-          if (combo === 2) {
-            // Heavy shield bash: draw left shoulder back -> punch flat shield face straight forward
-            const coil = s < 0.24 ? smooth(s / 0.24) : 1;
-            const bash = s < 0.24 ? 0 : s < 0.58 ? smooth((s - 0.24) / 0.34) : 1 - 0.3 * smooth((s - 0.58) / 0.42);
-            bodyYaw = 0.35 * coil - 0.7 * bash;
-            bodyPitch += 0.18 * bash;
-            armLX = -0.8 - 0.85 * bash;
-            armLZ = 0.25 + 0.45 * bash;
-            shieldRotY = 0.7 + 0.78 * bash;
-            armRX = 0.35 * bash;
-            if (isFlying) bodyRoll -= 0.32 * Math.sin(bash * Math.PI);
-          } else {
-            // Shield-braced sword cleave
-            const dir = 1;
-            const coil = s < 0.22 ? smooth(s / 0.22) : 1;
-            const cut = s < 0.22 ? 0 : smooth((s - 0.22) / 0.36);
-            bodyYaw = dir * (0.5 * coil - 1.05 * cut);
-            armRX = -2.25 * coil + 1.7 * cut;
-            armRZ = dir * (0.85 * coil - 1.65 * cut);
-            swordRotX = 2.65;
-            armLX = -1.1;
-            armLZ = 0.35;
-            elbowR = -0.7 * coil * (1 - cut);
-            shieldRotY = 0.85;
-          }
-          break;
-        }
-      }
-    } else if (p.guarding && p.downTime <= 0) {
+    if (p.guarding && p.downTime <= 0) {
       elbowL = elbowR = 0;
       if (p.mode === Mode.Ground) { legStagger = Math.max(legStagger, 0.4); kneeL = 0.5; bob -= 0.06; }
       if (this.classId === "vanguard") {
@@ -703,24 +769,16 @@ export class CharacterRig {
       } else if (this.classId === "saber") {
         armRX = -1.35; armRZ = -0.75; swordRotX = 2.0; swordRotZ = 0.85; bodyYaw = 0.25;
       }
-    } else if ((airAiming || (this.classId === "archer" && this.combatHold > 0)) && p.downTime <= 0) {
-      // Hold poised archery stance between arrows / while planting Crossfire
-      elbowL = elbowR = 0;
-      bodyYaw = 1.35;
-      armLX = -0.12; armLZ = -1.48;
-      bowRotX = Math.PI / 2; bowRotZ = Math.PI / 2 - 0.16;
-      armRX = -1.3; armRZ = -1.1;
-      if (!isFlying) legSwing = -0.2;
-    } else if (this.combatHold > 0 && p.downTime <= 0) {
-      // Keep melee ready stance smoothly between combo strikes instead of snapping arms to hips
-      elbowL = elbowR = -0.25;
-      if (p.mode === Mode.Ground && hSpeed < 1) { legStagger = 0.35; kneeL = 0.4; bob -= 0.04; }
-      if (this.classId === "saber") {
-        bodyYaw = -0.25; armRX = -0.95; armRZ = 0.3; armLX = -0.5; armLZ = -0.35; swordRotX = 2.45;
-      } else if (this.classId === "lancer") {
-        bodyYaw = -0.42; armRX = -0.78; armLX = -1.12; armLZ = 0.36; spearRotX = Math.PI * 0.92; spearY = -0.46;
-      } else if (this.classId === "vanguard") {
-        armLX = -0.75; armLZ = 0.42; shieldRotY = 0.9; armRX = -0.75; swordRotX = 2.35;
+    } else if ((this.combatHold > 0 || airAiming) && p.downTime <= 0) {
+      // On guard: what every blow comes back to.
+      const g = GUARDS[this.classId as keyof typeof GUARDS] ?? GUARDS.lancer;
+      bodyYaw = g.yaw;
+      armLX = g.aLx; armLZ = g.aLz; elbowL = g.eL; armRX = g.aRx; armRZ = g.aRz; elbowR = g.eR;
+      swordRotX = spearRotX = g.grip; spearY = -0.6; shieldRotY = 0.9;
+      bowRotX = Math.PI / 2; bowRotZ = BOW_LEVEL; bowPull = g.draw; showArrow = g.draw > 0.02;
+      if (p.mode === Mode.Ground && hSpeed < 1.5) {
+        bodyPitch = g.pitch; legSwing = 0; legBack = -LEAN * g.pitch; legStagger = (g.lR - g.lL) / 1.1; kneeL = g.kL; kneeR = g.kR;
+        bodyY = this.planted(this.pitch, 1) - 0.012 + Math.sin(this.time * 2.6) * 0.012;
       }
     } else if (this.castTime > 0 && p.downTime <= 0) {
       // Mantle ability cast flare (works on ground and mid-flight)
@@ -746,8 +804,7 @@ export class CharacterRig {
         armLZ = Math.min(armLZ, -0.35);
         armRZ = Math.max(armRZ, 0.35);
       } else {
-        bodyPitch += 0.32;
-        bodyRoll += dir * 0.28;
+        if (!this.moment.active) { bodyPitch += 0.32; bodyRoll += dir * 0.28; }
       }
     }
 
@@ -757,7 +814,7 @@ export class CharacterRig {
       if (this.classId === "lancer") armRX -= levelFix;
       else if (this.classId === "vanguard") {
         armLX -= levelFix * 0.75;
-        if (isAttacking && this.activeCombo !== 2) armRX -= levelFix * 0.55;
+        if (isAttacking) armRX -= levelFix * 0.55;
       } else if (this.classId === "saber") armRX -= levelFix * 0.55;
     }
 
@@ -770,14 +827,16 @@ export class CharacterRig {
     }
 
     if (p.downTime > 0) {
-      bodyPitch = -1.45; bodyY = 0.35; bodyRoll = 0;
+      bodyPitch = 1.45; bodyY = 0.2; bodyRoll = 0;
       kneeL = 0.5; kneeR = 0.15; elbowL = elbowR = -0.4;
       legSwing = 0; legBack = 0; legStagger = 0; armLX = -0.2; armRX = -0.2; armLZ = -1.2; armRZ = 1.2;
     }
 
     // Apply body, head look-ahead & limb transforms
     const r = 10;
-    this.bodyYaw = shortestAngle(0, this.bodyYaw); // after a spin
+    this.bodyYaw = shortestAngle(0, this.bodyYaw); // after a spin, or a somersault
+    if (this.pitch < -Math.PI || this.pitch > 3.4) this.pitch = shortestAngle(0, this.pitch);
+    if (p.dodgeTime <= 0) this.roll = shortestAngle(0, this.roll);
     this.pitch = damp(this.pitch, bodyPitch, r, dt);
     this.bodyYaw = damp(this.bodyYaw, bodyYaw + twist, 18, dt);
     const rollRate = p.dodgeTime > 0 ? 40 : 10;
@@ -791,7 +850,7 @@ export class CharacterRig {
     const headPitch = p.downTime > 0 ? 0.35 : Math.max(-0.98, Math.min(0.28, -this.pitch * 0.72));
     this.head.rotation.x = damp(this.head.rotation.x, headPitch, 14, dt);
     const yawTrack = this.classId === "archer" ? 0.88 : 0.72;
-    this.head.rotation.y = damp(this.head.rotation.y, -this.bodyYaw * yawTrack - Math.max(-0.35, Math.min(0.35, this.roll * 0.4)), 18, dt);
+    this.head.rotation.y = damp(this.head.rotation.y, this.glance - this.bodyYaw * yawTrack - Math.max(-0.35, Math.min(0.35, this.roll * 0.4)), 18, dt);
 
     this.legL.rotation.x = damp(this.legL.rotation.x, legSwing + legBack - legStagger * 0.55, r, dt);
     this.legR.rotation.x = damp(this.legR.rotation.x, -legSwing + legBack + legStagger * 0.55, r, dt);
@@ -807,18 +866,25 @@ export class CharacterRig {
 
     // A power move writes its poses straight onto the joints: they're timed to the frame, so nothing smooths them.
     if (p.downTime > 0) this.power.stop();
-    else if (this.power.t > 0.12 && ((p.mode === Mode.Ground && hSpeed > 5) || p.guarding)) this.power.hurry();
-    const pose = this.power.sample(dt), w = pose ? this.power.weight : 0;
+    else if (this.power.t > 0.12 && ((p.mode === Mode.Ground && hSpeed > 5 && !this.power.combo) || p.guarding || (this.power.combo && p.dodgeTime > 0))) this.power.hurry();
+    const struck = this.power.sample(dt), mover = struck ? this.power : this.moment;
+    if (struck && this.moment.active && this.moment.t > 0) this.moment.letGo(0.05);
+    const between = this.moment.sample(dt), pose = struck ?? between, w = pose ? mover.weight : 0;
     this.body.position.z = damp(this.body.position.z, 0, 14, dt);
     let stretch = 1.002; // never quite even: bodies that squash need a different shader, and switching to it mid-blow would stutter
     if (pose) {
       const set = (n: TransformNode, axis: "x" | "y" | "z", v: number, by = w) => { n.rotation[axis] += (v - n.rotation[axis]) * by; };
       // Someone holding a great power can still walk (or fly) with it: their legs stay their own.
-      const lean = p.mode === Mode.Ground && !this.power.filmed && pose.y <= 0.1 ? LEAN * Math.max(0, pose.pitch) : 0;
-      const legs = this.power.holding && (hSpeed > 1.2 || p.mode !== Mode.Ground) ? w * 0.15 : w;
-      this.pitch += (pose.pitch - this.pitch) * w;
+      const lean = p.mode === Mode.Ground && !mover.filmed && pose.y <= 0.1 ? LEAN * Math.max(0, pose.pitch) : 0;
+      // An ordinary blow is thrown on the run as well: above the hips it's all there, below them the stride carries on.
+      this.stride = damp(this.stride, mover.combo && p.mode === Mode.Ground ? smooth((hSpeed - 5.6) / 1.6) : 0, 16, dt);
+      const swinging = mover.combo, run = this.stride;
+      const legs = mover.holding && (hSpeed > 1.2 || p.mode !== Mode.Ground) ? w * 0.15 : swinging ? w * (p.mode === Mode.Ground ? 1 - run : 0.55) : w;
+      if (swinging) { pose.yaw *= 1 - 0.4 * run; pose.z *= 1 - run; pose.pitch *= 1 - 0.35 * run; }
+      // The short way round, so a somersault that is over isn't undone.
+      this.pitch += ((w < 1 ? shortestAngle(this.pitch, pose.pitch) : pose.pitch - this.pitch)) * w;
       this.bodyYaw += ((w < 1 ? shortestAngle(0, pose.yaw) : pose.yaw) - this.bodyYaw) * w;
-      if (p.dodgeTime <= 0) this.roll += (pose.roll - this.roll) * w;
+      if (p.dodgeTime <= 0 || mover === this.moment) this.roll += (w < 1 ? shortestAngle(this.roll, pose.roll) : pose.roll - this.roll) * w;
       this.body.rotation.set(this.pitch, this.bodyYaw, this.roll);
       set(this.head, "x", pose.head);
       set(this.head, "y", -Math.max(-0.9, Math.min(0.9, shortestAngle(0, pose.yaw) * 0.72)));
@@ -828,17 +894,35 @@ export class CharacterRig {
       set(this.shinL, "x", pose.kL, legs); set(this.shinR, "x", pose.kR, legs);
       stretch = 1 + (pose.s - 1) * w;
       const grounded = p.mode === Mode.Ground;
-      const y = grounded ? this.planted(this.pitch, stretch) + Math.max(0, pose.y) : 1 + pose.y;
+      const y = mover.free ? 1 + pose.y : grounded ? this.planted(this.pitch, stretch) + Math.max(0, pose.y) : 1 + pose.y;
       this.body.position.y += (y - this.body.position.y) * w;
       this.body.position.z += (pose.z - this.body.position.z) * w;
-      swordRotX = this.grip.sword += (pose.grip - this.grip.sword) * w;
-      spearRotX = this.grip.spear += (pose.grip - this.grip.spear) * w;
-      swordRotZ = 0; spearY = -0.6; armRate = 40;
-      if (pose.draw > 0.02 || this.power.name === "volley") { bowRotX = Math.PI / 2; bowPull = pose.draw; showArrow = pose.draw > 0.02; }
-      if (this.power.name === "breakwater") shieldRotY = 1.48;
+      if (mover === this.moment && mover.armed) {
+        // Eased from the way this class carries its weapon, and back to it.
+        const g = w * mover.hold, held = (carried: number) => (g < 1 ? carried + shortestAngle(carried, pose.grip) * g : pose.grip);
+        swordRotX = this.grip.sword = held(swordRotX);
+        spearRotX = this.grip.spear = held(spearRotX);
+        spearY += (-0.6 - spearY) * g;
+      } else if (mover.armed) {
+        const turn = (now: number) => (w < 1 ? shortestAngle(now, pose.grip) : pose.grip - now) * w;
+        swordRotX = this.grip.sword += turn(this.grip.sword);
+        spearRotX = this.grip.spear += turn(this.grip.spear);
+        swordRotZ = 0; spearY = -0.6; armRate = 40;
+      }
+      if (pose.draw > 0.02 || mover.name === "volley") { bowRotX = Math.PI / 2; bowPull = pose.draw; showArrow = pose.draw > 0.02; }
+      if ((swinging || mover.name === "idle-archer") && this.bow) { bowRotX = Math.PI / 2; bowRotZ = BOW_LEVEL + pose.grip - 2.4; this.grip.bow += (bowRotX - this.grip.bow) * w; this.bow.rotation.z += (bowRotZ - this.bow.rotation.z) * w; bowPull = pose.draw; showArrow = pose.draw > 0.02; }
+      if (SHIELDED.has(mover.name ?? "")) shieldRotY = 1.48;
     }
+    // A blow taken rocks them, whatever they were doing.
+    const { knock, dip } = this;
+    if (Math.abs(knock.k) + Math.abs(knock.v) > 0.002 && p.downTime <= 0) {
+      this.body.rotation.x += knock.z * knock.k * 0.42; this.body.rotation.z -= knock.x * knock.k * 0.42;
+      this.head.rotation.x -= knock.z * knock.k * 0.3;
+      this.body.position.x = knock.x * knock.k * 0.14; this.body.position.z += knock.z * knock.k * 0.14;
+    } else this.body.position.x = 0;
+    if (dip.k > 0.001 && p.mode === Mode.Ground) this.body.position.y -= dip.k;
     // Drawn out along its path for a frame or two, the way a fast blow is painted.
-    const smear = pose ? 1.002 + 0.34 * this.power.smear * w : 1.002, slim = 1 / Math.sqrt(smear);
+    const smear = pose ? 1.002 + 0.34 * mover.smear * w : 1.002, slim = 1 / Math.sqrt(smear);
     this.armR.scaling.set(slim, smear, slim);
     this.armL.scaling.set(1 / Math.sqrt(1 + (smear - 1) * 0.5), 1 + (smear - 1) * 0.5, 1 / Math.sqrt(1 + (smear - 1) * 0.5));
     const thin = 1 / Math.sqrt(stretch);
@@ -846,18 +930,20 @@ export class CharacterRig {
 
     // Apply weapon articulation (the elbow bend is cancelled out, so weapons keep the angle the pose asks for)
     if (this.sword) {
+      if (Math.abs(this.grip.sword - swordRotX) > 4) this.grip.sword = swordRotX - shortestAngle(this.grip.sword, swordRotX); // twirled
       this.grip.sword = damp(this.grip.sword, swordRotX, armRate, dt);
       this.sword.rotation.x = this.grip.sword - this.foreR.rotation.x;
       this.sword.rotation.z = damp(this.sword.rotation.z, swordRotZ, armRate, dt);
       if (this.swordGlow) this.swordGlow.setEnabled(p.downTime <= 0 && (p.classCharge > 0 || p.guarding || isAttacking || this.power.active));
     }
     if (this.spear) {
+      if (Math.abs(this.grip.spear - spearRotX) > 4) this.grip.spear = spearRotX - shortestAngle(this.grip.spear, spearRotX);
       this.grip.spear = damp(this.grip.spear, spearRotX, armRate, dt);
       this.spear.rotation.x = this.grip.spear - this.foreR.rotation.x;
       this.spear.position.y = damp(this.spear.position.y, spearY + ELBOW, armRate, dt);
       if (this.lanceCone) {
         const fast = (p.mode === Mode.Dive || (p.mode === Mode.Flight && speed >= 22)) && p.downTime <= 0;
-        this.lanceCone.setEnabled(fast || (this.swingAnim > 0.14 && this.activeCombo !== 3));
+        this.lanceCone.setEnabled(fast || (this.power.combo && this.blow < 3 && !CUTS.has(this.power.name!) && this.power.t > -0.006 && this.power.t < 0.1));
       }
     }
     if (this.bow) {
@@ -887,11 +973,16 @@ export class CharacterRig {
         this.nockedArrow.position.z = 0.05 - bowPull * 0.44;
       }
     }
+    this.sweep(dt);
     if (this.shield) {
       this.shield.rotation.y = damp(this.shield.rotation.y, shieldRotY, armRate, dt);
+      // Turned to face them it is held upright, whatever the arm is doing.
+      this.shield.rotation.z = shieldRotY > 1.4 ? -(this.pitch + this.armL.rotation.x + this.foreL.rotation.x) : damp(this.shield.rotation.z, 0, 14, dt);
       this.shieldBarrier?.setEnabled(p.guarding && p.downTime <= 0);
       this.shieldChargeGlow?.setEnabled(p.classCharge > 0 && p.downTime <= 0);
     }
+
+    if (this.kept !== "hand") for (const { node, put } of this.kit) { const s = put[this.kept]; node.position.set(...s.at); node.rotation.set(...s.turn); }
 
     // Subtract body pitch so cape and streamers trail naturally behind the torso instead of sticking straight up in horizontal flight.
     let relCape = Math.max(0.08, capeLift - Math.max(0, this.pitch * 0.88));
@@ -928,10 +1019,85 @@ export class CharacterRig {
     }
   }
 
+  /** Notice what calls for more than a pose: a dodge, a fall, a stop, or nothing at all for a while. */
+  private moments(p: PlayerView, dt: number, hSpeed: number, went: { x: number; z: number }) {
+    const m = this.moment, down = p.downTime > 0;
+    for (const s of [this.knock, this.dip]) for (let left = Math.min(dt, 0.1); left > 1e-5; left -= 0.008) {
+      const h = Math.min(left, 0.008);
+      s.v += (-210 * s.k - 17 * s.v) * h; s.k += s.v * h;
+    }
+    if (down && this.lastDown <= 0) this.play("down");
+    else if (!down && this.lastDown > 0) { if (p.mode === Mode.Ground) this.play("rise"); else m.letGo(); }
+    this.lastDown = p.downTime;
+
+    // A dodge on foot, once it is plain which way it is going.
+    if (p.dodgeTime > 0 && this.lastDodgeTime <= 0 && p.mode === Mode.Ground && !down) this.dodging = 0.08;
+    if (this.dodging > 0) {
+      const quick = Math.hypot(went.x, went.z) > 14 * dt && dt > 0;
+      this.dodging -= dt;
+      if (quick || this.dodging <= 0) {
+        const way = quick ? shortestAngle(this.facing, Math.atan2(went.x, went.z)) : 0, side = Math.abs(way);
+        this.dodging = 0;
+        // Blows are left behind: getting out of the way comes first.
+        if (this.power.combo) this.power.stop();
+        this.play(side < 0.8 ? "dodge-f" : side > 2.3 ? "dodge-b" : way > 0 ? "dodge-r" : "dodge-l");
+        this.holdFacing = side >= 0.8;
+      }
+    }
+
+    const ground = p.mode === Mode.Ground && !down, busy = this.power.active || p.guarding || p.attackTime > 0 || this.castTime > 0;
+    this.sinceSprint = ground && hSpeed > 9.6 && p.dodgeTime <= 0 ? 0 : this.sinceSprint + dt;
+    if (ground && !busy && !m.active && this.sinceSprint < 0.14 && hSpeed < 6.5 && p.dodgeTime <= 0) { this.play("skid"); this.sinceSprint = 9; }
+    this.still = ground && hSpeed < 1.5;
+    if (!ground || busy || (hSpeed > 2 && p.dodgeTime <= 0 && !(m.active && m.t < 0.2))) this.holdFacing = false;
+
+    // Something for the fun of it, once everyone has been told.
+    if (p.emoteCount !== this.emoteSeen) {
+      const late = this.emoteSeen < 0;
+      this.emoteSeen = p.emoteCount;
+      if (p.emote && p.emote in MOMENTS) { this.play(p.emote as MomentName); this.emoting = true; if (late) m.skipIn(); }
+    }
+    if (this.emoting && !p.emote) { this.emoting = false; if (m.name && (HANDS_FREE.has(m.name) || m.name === "sit" || m.name === "cheer")) m.letGo(0.28); }
+
+    // On one knee for as long as it takes.
+    if (this.helping && this.still && !busy && !m.active) this.play("kneel");
+    if (m.name === "kneel" && !this.helping) m.letGo(0.25);
+
+    // Nothing doing: they look about, and now and then find something to do with their hands.
+    const loose = this.still && !busy && !this.helping && this.combatHold <= 0 && hSpeed < 0.2 && p.dodgeTime <= 0 && !p.emote;
+    this.idle = loose ? this.idle + dt : 0;
+    if (this.idle > this.restless && !m.active) {
+      this.idle = 0; this.restless = 9 + Math.random() * 9;
+      const own = `idle-${this.classId}` as MomentName;
+      this.play(this.fidgets++ % 2 === 0 && own in MOMENTS ? own : "idle-stretch");
+    }
+    this.glanceFor -= dt;
+    if (this.glanceFor <= 0) { this.glanceFor = 1.2 + Math.random() * 2.6; this.glance = this.idle > 1.5 && Math.random() < 0.65 ? (Math.random() - 0.5) * 1.5 : 0; }
+    if (!loose || m.active) this.glance = 0;
+
+    if (!m.active || m.name === "down") return;
+    if (down || p.teleportCooldown > this.lastTeleportCd + 0.5) { m.letGo(0.06); return; }
+    const until = STANDING[m.name as MomentName], idling = m.name!.startsWith("idle-");
+    if (until !== undefined && m.t > until && (!ground || hSpeed > 2.2)) m.letGo();
+    else if (HANDS_FREE.has(m.name!) || m.name === "sit") { if (busy) m.letGo(0.1); }
+    else if (idling && (busy || this.combatHold > 0)) m.letGo(0.1);
+    else if (m.name!.startsWith("dodge-") && m.t > 0.26 && (hSpeed > 4 || busy)) m.letGo(0.16);
+    else if ((m.name === "takeoff" || m.name === "vault") && (ground || p.mode === Mode.Dive || p.dodgeTime > 0)) m.letGo(0.08);
+  }
+
+  /** Feet on the ground after coming down at `fall` m/s. */
+  private touchDown(fall: number, hSpeed: number) {
+    if (fall < 3) return;
+    // On the move a long drop is rolled out of; standing, the knees take it.
+    if (hSpeed > 5) { if (fall > 13) this.play("dodge-f"); else this.dip = { k: 0.02, v: Math.min(3.4, fall * 0.28) }; }
+    else this.play(fall > 13 ? "land-hard" : "land");
+  }
+
   /** Hide the hero when the camera is squeezed right up against them. */
   setNear(near: boolean) { this.body.setEnabled(!near); }
 
   dispose() {
+    this.mark?.dispose();
     for (const m of this.meshes) m.dispose();
     for (const n of [...this.nodes].reverse()) n.dispose();
     this.giantAura.dispose();

@@ -5,9 +5,10 @@ import { DirectionalLight } from "@babylonjs/core/Lights/directionalLight.js";
 import { Color3 } from "@babylonjs/core/Maths/math.color.js";
 import { Matrix, Vector3 } from "@babylonjs/core/Maths/math.vector.js";
 import {
+  EMOTES, canEmote,
   ART, BossPhase, COLOSSUS, GREAT_FLIGHT, GREAT_LINGER, ENEMY_SIZE, isArt, EnemyState, MANTLES, MANTLE_ULTIMATES, Mode, ORIGIN_QUESTS, RIM_Z, SEA_LEVEL, SHRINE, UNLOCK_LEVELS,
   OUTFITTER, atOutfitter, defaultTechniqueFor, gearDef, getWorld, groundHeightAt, pathsForMantle, randomDraft, raycast, techniqueDisplay, techniquesForClass,
-  type CharacterDraft, type CharacterSummary, type Fx, type LootMessage, type PingKind, type PingMessage, type SkillFxKind, type World,
+  type CharacterDraft, type CharacterSummary, type Fx, type LootMessage, type EmoteId, type PingKind, type PingMessage, type SkillFxKind, type World,
 } from "@worlds-edge/shared";
 import { ColossusRig } from "./render/colossus.ts";
 import { Dressing, tintClouds } from "./render/dressing.ts";
@@ -18,7 +19,9 @@ import { FOG_DENSITY, buildEnvironment, buildWorldMesh } from "./render/environm
 import { Daylight, TIME_SETTINGS, type TimeSetting } from "./render/daylight.ts";
 import { installRimLight, updateRimLight } from "./render/rim-light.ts";
 import { CharacterRig, lookKey, type CharacterLook, type FlightFxEvent } from "./render/character.ts";
+import type { MomentName } from "./render/moments.ts";
 import { EnemyRig } from "./render/enemy.ts";
+import { EmoteWheel } from "./emote-wheel.ts";
 import { Effects, SKILL_HEX } from "./render/effects.ts";
 import { isGreat } from "./render/spectacle.ts";
 import { artLasts } from "./render/arts.ts";
@@ -109,6 +112,7 @@ const atmosphere = new Atmosphere(scene, follow.camera, sun, qualityName);
 const impact = new Impact(scene, follow);
 const fracture = new Fracture(scene, follow);
 const ghosts = new Afterimages(scene, qualityName !== "low", { low: 5, medium: 9, high: 14 }[qualityName]);
+CharacterRig.graded = qualityName !== "low";
 /** How fast the fight is running this frame: near nothing at the instant a power move lands. */
 let pace = 1;
 const ambience = new Ambience(scene, qualityName);
@@ -331,6 +335,18 @@ function quake(x: number, y: number, z: number, strength: number, range: number)
   if (near > 0) follow.punch(strength * near);
 }
 
+/** Whoever was close enough to have landed a blow at (x, y, z). */
+function nearestFoe(x: number, y: number, z: number) {
+  let best: { x: number; z: number } | null = null, near = 9;
+  for (const e of session?.enemies() ?? []) {
+    if (e.kind === "dummy" || e.state === EnemyState.Dead) continue;
+    // One in the middle of a blow is likelier than one standing by.
+    const d = Math.hypot(e.x - x, (e.y - y) * 0.5, e.z - z) - (e.state === EnemyState.Attack ? 4 : 0);
+    if (d < near) { near = d; best = e; }
+  }
+  return best;
+}
+
 /** Turn the server's effect batch into visuals and HUD feedback. */
 function handleFx(list: Fx[]) {
   const me = session?.self(), selfId = me?.id;
@@ -340,7 +356,13 @@ function handleFx(list: Fx[]) {
     switch (f.t) {
       case "hit": {
         const mine = f.by === selfId;
-        effects.hit(f.x, f.y, f.z, { weak: !!f.weak, blocked: !!f.blocked, broke: !!f.broke, heavy: !!f.heavy });
+        // The blade's own path says which way they're knocked and where the sparks go.
+        const hand = rigs.get(f.by), swung = hand?.power.combo && hand.power.t < 0.15 ? hand.cut : null;
+        effects.hit(f.x, f.y, f.z, { weak: !!f.weak, blocked: !!f.blocked, broke: !!f.broke, heavy: !!f.heavy, cut: swung });
+        if (!f.heavy && hand) {
+          const from = playerPos.get(f.by), l = from ? Math.hypot(f.x - from.x, f.z - from.z) || 1 : 1;
+          if (from) struckRig(f.x, f.y - 1.5, f.z)?.jolt((f.x - from.x) / l + (swung?.x ?? 0) * 0.9, (f.z - from.z) / l + (swung?.z ?? 0) * 0.9);
+        }
         if (f.heavy) {
           const rig = struckRig(f.x, f.y - 1.5, f.z), from = playerPos.get(f.by);
           if (rig && from) rig.strike(from.x, from.z);
@@ -360,7 +382,8 @@ function handleFx(list: Fx[]) {
           const big = f.weak || f.broke;
           if (!f.heavy) {
             feel.stall = big ? 0.09 : f.blocked ? 0.03 : 0.055;
-            follow.punch(big ? 0.17 : 0.07, big ? 0.035 : 0.012);
+            // The view is knocked along with them.
+            follow.punch(big ? 0.17 : 0.07, big ? 0.035 : 0.014, swung ? (swung.x * Math.cos(input.yaw) - swung.z * Math.sin(input.yaw)) * -0.011 : 0);
           }
           if (!f.blocked) { audio.play("tick", null, f.weak ? 1 : 0); hud.hitMarker(!!(big || f.heavy)); }
         }
@@ -371,6 +394,12 @@ function handleFx(list: Fx[]) {
       case "hurt": {
         const p = playerPos.get(f.id);
         if (p) { hud.popup(p.x, p.y + 2, p.z, `-${f.n}`, "hurt"); effects.hurt(p.x, p.y + 1.2, p.z); audio.play("hurt", p); }
+        const hurt = session?.players().find((q) => q.id === f.id), foe = p ? nearestFoe(p.x, p.y, p.z) : null;
+        if (p && hurt) {
+          // Knocked away from whoever did it; from in front, if there is no telling.
+          const ahead = { x: -Math.sin(p.facing), z: -Math.cos(p.facing) };
+          rigs.get(f.id)?.flinch(foe ? p.x - foe.x : ahead.x, foe ? p.z - foe.z : ahead.z, f.n / Math.max(1, hurt.maxHp));
+        }
         if (f.id === selfId) { hud.hurtFlash(); follow.punch(0.2, 0.02); }
         break;
       }
@@ -391,14 +420,16 @@ function handleFx(list: Fx[]) {
         break;
       case "level": {
         const at = playerPos.get(f.id);
+        rigs.get(f.id)?.cheer();
         if (at) { effects.levelUp(at.x, at.y, at.z); audio.play("level", f.id === selfId ? null : at); }
         if (f.id === selfId) hud.titleCard(`Level ${f.level}`, LEVEL_NEWS[f.level] ?? "", "level");
         else { const p = playerPos.get(f.id); if (p) hud.popup(p.x, p.y + 2.4, p.z, "Level up!", "xp"); }
         break;
       }
-      case "down": { const p = playerPos.get(f.id); if (p) audio.play("down", f.id === selfId ? null : p); break; }
+      case "down": { const p = playerPos.get(f.id); if (p) for (const e of enemyRigs.values()) if (Math.hypot(e.root.position.x - p.x, e.root.position.z - p.z) < 16) e.gloat(); if (p) audio.play("down", f.id === selfId ? null : p); break; }
       case "parry": {
-        const p = playerPos.get(f.id);
+        const p = playerPos.get(f.id), rig = rigs.get(f.id);
+        rig?.play(rig.key.startsWith("vanguard") ? "brace" : "deflect");
         if (p) { hud.popup(p.x, p.y + 2.2, p.z, f.stored > 1 ? `STORED ×${f.stored}` : "PARRY!", "weak"); effects.parry(p.x, p.y + 1.3, p.z); audio.play("parry", p); }
         if (f.id === selfId) { feel.stall = 0.12; follow.punch(0.15, 0.05); }
         break;
@@ -411,6 +442,7 @@ function handleFx(list: Fx[]) {
         break;
       case "vault": {
         const p = playerPos.get(f.id);
+        rigs.get(f.id)?.play("vault");
         if (p) hud.popup(p.x, p.y + 2.2, p.z, "VAULT!", "xp");
         if (p) audio.play("jump", p);
         break;
@@ -641,6 +673,7 @@ function attach(s: Session) {
   s.onForged = (id) => { audio.play("forge"); gearPanel.flash(id); };
   s.onTransfer = (roomId, kind) => void transfer(roomId, kind);
   s.onCleared = (time, xp) => {
+    for (const rig of rigs.values()) rig.cheer();
     hud.titleCard("The Colossus falls", `${time}, +${xp} XP`, "victory");
     audio.play("victory");
   };
@@ -681,6 +714,7 @@ async function transfer(roomId: string, kind: "world" | "colossus") {
   const fade = document.getElementById("fade")!;
   fade.classList.add("on");
   const from = session;
+  wheel.close();
   if (from.place === "world") current.worldRoomId = from.roomId;
   pendingReady = null;
   session = null;
@@ -708,6 +742,7 @@ async function transfer(roomId: string, kind: "world" | "colossus") {
 
 async function leaveWorld() {
   phase = "title";
+  wheel.close();
   menu.hidden = true;
   closePartyPanel(false);
   closeTechPanel(false);
@@ -889,6 +924,46 @@ function closeTechPanel(relock = true) {
 input.on("KeyK", () => (techPanelOpen ? closeTechPanel() : openTechPanel()));
 document.getElementById("tech-close")!.addEventListener("click", () => closeTechPanel());
 document.getElementById("menu-tech")!.addEventListener("click", () => openTechPanel());
+
+// --- Emotes (hold J, or the key under Esc) ---
+
+const wheel = new EmoteWheel();
+wheel.onTurn = () => audio.play("hover");
+wheel.onClose = (id) => {
+  input.borrowed = null;
+  if (!id) { audio.play("close"); return; }
+  const self = session?.self();
+  if (self && canEmote(self)) { audio.play("click"); session!.emote(id); } else hud.notice("Stand still on the ground to emote.");
+};
+for (const key of ["KeyJ", "Backquote"]) {
+  input.on(key, () => {
+    if (wheel.isOpen) { wheel.close(); return; }
+    if (phase !== "playing" || !session || !input.locked || (session.self()?.downTime ?? 1) > 0) return;
+    input.borrowed = { move: (x, y) => wheel.move(x, y), button: (n) => (n === 0 ? wheel.choose() : wheel.close()), digit: (n) => wheel.choose(n - 1) };
+    wheel.open();
+    audio.play("open");
+  });
+  input.on(`${key}:up`, () => wheel.release());
+}
+// Walking off closes it; so does anything that takes the mouse away.
+for (const key of ["KeyW", "KeyA", "KeyS", "KeyD", "Space", "KeyQ"]) input.on(key, () => wheel.close());
+document.addEventListener("pointerlockchange", () => { if (!input.locked) wheel.close(); });
+window.addEventListener("blur", () => wheel.close());
+
+/** Which part of whose emote was last heard. */
+const heardEmote = new Map<string, string>();
+/** The jig's tune goes with the steps, a bar at a time, and stops when they do. */
+const BAR = 0.8;
+function emoteSound(p: PlayerView, rig: CharacterRig) {
+  const n = EMOTES.findIndex((e) => e.id === p.emote);
+  const lap = p.emote === "dance" && rig.moment.name === "dance" ? rig.moment.lap : -1, bar = lap < 0 ? -1 : Math.floor(lap / BAR);
+  const now = `${p.emoteCount}:${bar}`, was = heardEmote.get(p.id);
+  if (now === was) return;
+  heardEmote.set(p.id, now);
+  if (was === undefined || n < 0) return;
+  if (bar >= 0) audio.play("jig", p.isSelf ? null : p, bar, p.isSelf ? 1 : 0.8);
+  else if (!was.startsWith(`${p.emoteCount}:`) && p.emote !== "dance") audio.play("emote", p.isSelf ? null : p, n, p.isSelf ? 1 : 0.8);
+}
 
 // --- Test characters only: any power, at once (T) ---
 
@@ -1251,6 +1326,8 @@ function scoreFrame(s: Session, self: PlayerView, enemies: EnemyView[], now: num
   audio.setMood(mood);
 }
 
+/** Slow motion, for filming. */
+let testPace = 1;
 /** When each player last left a copy of themselves behind. */
 const trails = new Map<string, number>();
 const MANTLE_GHOST: Record<string, string> = { storm: "#7fc8ff", tide: "#3fd0e8", titan: "#ff9b3d" };
@@ -1258,7 +1335,7 @@ const MANTLE_GHOST: Record<string, string> = { storm: "#7fc8ff", tide: "#3fd0e8"
 /** Moves too fast to follow leave after-images. */
 function trail(p: PlayerView, rig: CharacterRig, dt: number) {
   const m = rig.power, speed = Math.hypot(p.vx, p.vy, p.vz);
-  const striking = m.active && m.name !== "crater" && ((m.t > -0.07 && m.t < 0.09) || (m.windingUp && m.charge < 0.5));
+  const striking = m.active && m.name !== "crater" && !(m.combo && !/3b?$/.test(m.name ?? "")) && ((m.t > -0.07 && m.t < 0.09) || (m.windingUp && m.charge < 0.5));
   const every = striking ? 0.022 : p.dodgeTime > 0 || p.teleportCooldown > 0 && speed > 45 ? 0.045 : p.mode === Mode.Dive && speed > 26 ? 0.09 : 0;
   const since = (trails.get(p.id) ?? 1) + dt;
   if (!every || since < every || dt <= 0) { trails.set(p.id, since); return; }
@@ -1268,7 +1345,7 @@ function trail(p: PlayerView, rig: CharacterRig, dt: number) {
 
 function frameWorld(now: number, dt: number) {
   /** Time as the fighters feel it. The camera, your aim and the network never slow down. */
-  const act = dt * pace;
+  const act = dt * pace * testPace;
   const s = session!;
   s.frame(now, () => input.sample());
   const players = s.players();
@@ -1278,21 +1355,27 @@ function frameWorld(now: number, dt: number) {
     let rig = rigs.get(p.id), fresh = false;
     if (rig && rig.key !== lookKey(p)) { ghosts.forget(rig.root); rig.dispose(); rig = undefined; }
     if (!rig) { rig = new CharacterRig(scene, p); rigs.set(p.id, rig); fresh = true; }
+    // On one knee by a friend who is being helped up.
+    rig.helping = p.downTime > 0 ? null : players.find((o) => o !== p && o.downTime > 0 && o.reviveProgress > 0 && Math.hypot(o.x - p.x, o.y - p.y, o.z - p.z) < COLOSSUS.reviveRange) ?? null;
     // Your own swing freezes for an instant when it connects.
-    const rigDt = p.isSelf && feel.stall > 0 ? act * 0.06 : act;
+    // (News of the hit can beat the blade there: then the freeze waits for it.)
+    const early = rig.power.combo && rig.power.t < 0;
+    const rigDt = p.isSelf && feel.stall > 0 && !early ? act * 0.06 : act;
     rig.update(p, rigDt, world, (ev) => {
       effects.swing(ev);
       if (ev.coil) { audio.play("charge", ev, ev.coil, p.isSelf ? 0.7 : 0.4); return; }
       if (ev.combo === 3 && ev.classId !== "archer") audio.play("slice", ev, 0, p.isSelf ? 1 : 0.6);
-      if (ev.classId !== "archer") audio.play(ev.classId === "lancer" && ev.combo !== 3 ? "thrust" : ev.classId === "vanguard" && ev.combo === 2 ? "bash" : "swing", ev, ev.combo, p.isSelf ? 1 : 0.6);
+      if (ev.classId !== "archer") audio.play(ev.thrust ? "thrust" : ev.classId === "vanguard" && ev.combo === 2 ? "bash" : "swing", ev, ev.combo, p.isSelf ? 1 : 0.6);
     }, (ev) => moved(p, ev));
     trail(p, rig, act);
+    emoteSound(p, rig);
     if (fresh) ghosts.leave(rig.root, "#000000", 1); // unseen: builds what the first real one needs
     if (p.isSelf) rig.setNear(follow.reach < 1.25);
     skim(p, dt);
   }
-  feel.stall -= dt;
-  for (const [id, rig] of rigs) if (!seen.has(id)) { ghosts.forget(rig.root); trails.delete(id); rig.dispose(); rigs.delete(id); }
+  const mine = rigs.get(s.self()?.id ?? "")?.power;
+  if (!(mine?.combo && mine.t < 0)) feel.stall -= dt;
+  for (const [id, rig] of rigs) if (!seen.has(id)) { ghosts.forget(rig.root); trails.delete(id); heardEmote.delete(id); rig.dispose(); rigs.delete(id); }
   for (const p of players) playerPos.set(p.id, { x: p.x, y: p.y, z: p.z, facing: p.facing });
 
   const enemies = s.enemies();
@@ -1368,6 +1451,7 @@ function frameWorld(now: number, dt: number) {
       prevSelfPos = { x: selfNow.x, y: selfNow.y, z: selfNow.z };
     }
     const speed = Math.hypot(self.vx, self.vy, self.vz);
+    follow.lower = self.emote === "sit" ? 1.45 : self.emote ? 0.85 : 0;
     follow.update(self.x, self.y, self.z, input.yaw, input.pitch, input.zoom, speed, dt);
     effects.wind(speed, self.vx, self.vy, self.vz, dt);
     scoreFrame(s, self, enemies, now);
@@ -1376,6 +1460,7 @@ function frameWorld(now: number, dt: number) {
     hud.update(self, s.kind === "online", dt);
     guide(s, self, now);
     hud.setPrompt(contextPrompt(s, self, players));
+    if (wheel.isOpen) { if (self.downTime > 0) wheel.close(); else wheel.allow(canEmote(self)); }
     hud.updateParty(roster, players, self.id);
   }
   effects.update(act, dt);
@@ -1411,7 +1496,7 @@ function framePreview(now: number, dt: number) {
     abilityCooldown: 0, ability2Cooldown: 0, exploreCooldown: 0, ability5Cooldown: 0, greatCooldown: 0, art1Cooldown: 0, art2Cooldown: 0, art3Cooldown: 0, ultCharge: 0, giant: false,
     technique: defaultTechniqueFor(p.look.classId), mantlePath: "", questStep: 2,
     guarding: false, classCharge: 0, classCooldown: 0,
-    party: "", reviveProgress: 0,
+    party: "", reviveProgress: 0, emote: "", emoteCount: 0,
   };
   p.rig.update(view, dt, world);
   // Camera in front of the character, shifted so it sits right of the creation panel.
@@ -1486,7 +1571,15 @@ if (params.has("test")) {
       const x = s.x + Math.sin(input.yaw) * 5, z = s.z + Math.cos(input.yaw) * 5, near = [...enemyRigs.values()].sort((a, b) => Vector3.DistanceSquared(a.root.position, rigs.get(s.id)!.root.position) - Vector3.DistanceSquared(b.root.position, rigs.get(s.id)!.root.position));
       impact.style = "full"; impact.reprint(); impact.hit(3, x, s.y + 1.4, z, SKILL_HEX[skill], [rigs.get(s.id)!.root, ...near.slice(0, 2).map((r) => r.root)], INK[skill]);
     },
-    pose: () => { const r = rigs.get(session?.self()?.id ?? ""); return r ? { name: r.power.name, t: r.power.t } : null; },
+    /** Throw one blow of the combo in slow motion. */
+    act: (combo: number, slow: number) => { const s = session?.self(); testPace = slow; if (combo === -1 && s) rigs.get(s.id)?.nextString(); else if (s && combo) rigs.get(s.id)?.swing(combo, s); },
+    emote: (id: EmoteId) => session?.emote(id),
+    /** What the other heroes in view are up to. */
+    others: () => (session?.players() ?? []).filter((p) => !p.isSelf).map((p) => ({ emote: p.emote, moment: rigs.get(p.id)?.moment.name ?? null })),
+    hurt: () => (session as OnlineSession | null)?.send?.("dev:down"),
+    /** One moment between the blows, in slow motion. */
+    moment: (name: MomentName | null, slow: number) => { const s = session?.self(), rig = s && rigs.get(s.id); testPace = slow; if (name) rig?.play(name); },
+    pose: () => { const r = rigs.get(session?.self()?.id ?? ""); return r ? { name: r.power.name, t: r.power.t, moment: r.moment.name, mt: r.moment.t } : null; },
     enemies: () => session?.enemies(),
     look: (yaw: number, pitch: number) => { input.yaw = yaw; input.pitch = pitch; },
     send: (type: string, payload?: unknown) => (session as OnlineSession | null)?.send?.(type, payload),

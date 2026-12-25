@@ -3,7 +3,7 @@ import type { CharacterLook } from "./render/character.ts";
 import {
   PLAYER_MAX_HP, ROOM_WORLD, STEP_SECONDS,
   createMoveState, defaultMantlePathFor, defaultTechniqueFor, getColossusArena, getWorld, stepMovement,
-  type Fx, type GearState, type LootMessage, type MoveInput, type MoveState, type PingMessage, type World,
+  type Fx, type GearState, type LootMessage, type MoveInput, type MoveState, type PingMessage, type World, canEmote, endsEmote, startEmote, type EmoteId,
 } from "@worlds-edge/shared";
 
 /** Everything the renderer and HUD need about one player this frame. */
@@ -48,6 +48,8 @@ export interface PlayerView extends CharacterLook {
   classCooldown: number;
   party: string;
   reviveProgress: number;
+  emote: string;
+  emoteCount: number;
 }
 
 export interface EnemyView {
@@ -121,6 +123,7 @@ export interface Session extends SessionEvents {
   boss(): BossView | null;
   self(): PlayerView | undefined;
   status(): string;
+  emote(id: EmoteId): void;
   dispose(): void | Promise<void>;
 }
 
@@ -144,6 +147,7 @@ export class OfflineSession implements Session {
   private prev: MoveState;
   private acc = 0;
   private last = -1;
+  private emoting = { emote: "", emoteCount: 0, until: 0 };
 
   constructor(private name: string, private look: CharacterLook & { mantle: string }, private reason: string, start?: MoveState) {
     this.state = createMoveState(this.world.spawn);
@@ -158,7 +162,9 @@ export class OfflineSession implements Session {
     this.last = now;
     while (this.acc >= STEP_SECONDS) {
       copyMove(this.state, this.prev);
-      stepMovement(this.state, sample(), STEP_SECONDS, this.world);
+      const input = sample();
+      stepMovement(this.state, input, STEP_SECONDS, this.world);
+      if (endsEmote(input) || !canEmote(this.state) || now > this.emoting.until) this.emoting.emote = "";
       this.acc -= STEP_SECONDS;
     }
   }
@@ -177,8 +183,13 @@ export class OfflineSession implements Session {
       abilityCooldown: 0, ability2Cooldown: 0, exploreCooldown: 0, ability5Cooldown: 0, greatCooldown: 0, art1Cooldown: 0, art2Cooldown: 0, art3Cooldown: 0, ultCharge: 0, giant: false,
       technique: defaultTechniqueFor(this.look.classId), mantlePath: defaultMantlePathFor(this.look.mantle), questStep: 2,
       guarding: false, classCharge: 0, classCooldown: 0,
-      party: "", reviveProgress: 0,
+      party: "", reviveProgress: 0, emote: this.emoting.emote, emoteCount: this.emoting.emoteCount,
     };
+  }
+
+  emote(id: EmoteId) {
+    const doing = { ...this.state, ...this.emoting }, lasts = startEmote(doing, id);
+    if (lasts !== null) this.emoting = { emote: doing.emote, emoteCount: doing.emoteCount, until: performance.now() + lasts * 1000 };
   }
 
   players() { return [this.self()]; }
@@ -258,6 +269,8 @@ export class OnlineSession implements Session {
     });
   }
 
+  emote(id: EmoteId) { this.room.send("emote", { id }); }
+
   get roomId() { return this.room.roomId; }
   get sessionId() { return this.room.sessionId; }
 
@@ -333,6 +346,7 @@ export class OnlineSession implements Session {
       classCharge: p.classCharge ?? 0,
       classCooldown: p.classCooldown ?? 0,
       party: p.party ?? "", reviveProgress: p.reviveProgress ?? 0,
+      emote: p.emote ?? "", emoteCount: p.emoteCount ?? 0,
     };
   }
 

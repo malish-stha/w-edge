@@ -214,6 +214,25 @@ export class EnemyRig {
     return undefined;
   }
 
+  /** One of their gestures, played once: false if they haven't it. */
+  private gesture(names: string[]) {
+    const known = names.filter((n) => this.animGroups.some((g) => g.name.endsWith(n)));
+    if (!known.length) return false;
+    const found = this.find([known[Math.floor(Math.random() * known.length)]])!;
+    this.playAnim([found.name], false, 0.2);
+    this.antic = (found.to - found.from) / (found.targetedAnimations[0]?.animation.framePerSecond || 60) - 0.1;
+    return true;
+  }
+  /** Seconds left of the gesture they are making, and until they feel like the next. */
+  private antic = 0;
+  private bored = 3 + Math.random() * 9;
+  private gloating = 0;
+  /** Seconds since they caught sight of someone. */
+  private startled = 9;
+
+  /** They have just seen a hero go down. */
+  gloat() { this.gloating = 6; }
+
   /** Move into a clip over `seconds`, rather than snapping to its first pose. */
   private playAnim(candidates: string[], loop: boolean, seconds = 0.16) {
     if (!this.animGroups.length) return;
@@ -257,8 +276,15 @@ export class EnemyRig {
   }
 
   /** Walking, running or flying at the pace it's going, so its feet hold the ground. */
-  private travel() {
+  private travel(dt = 0) {
     this.bounding = 0;
+    this.antic -= dt; this.gloating -= dt;
+    if (this.speed < 0.35) {
+      if (this.antic > 0) return;
+      if (this.gloating > 0 && dt > 0) { this.gloating = 0; if (this.gesture(["Dance", "Wave", "Yes", "roar"])) return; }
+      this.bored -= dt;
+      if (this.bored <= 0) { this.bored = 7 + Math.random() * 10; if (this.gesture(["Yes", "No", "Wave", "Jump", "roar"])) return; }
+    } else this.antic = 0;
     if (this.speed < 0.35) { this.playAnim(IDLE_ANIMS, true, 0.22); return; }
     const gait = this.modelId ? GAITS[this.modelId] : undefined, pace = this.speed / Math.max(0.01, this.scale);
     // A run once a walk would have to hurry.
@@ -300,21 +326,40 @@ export class EnemyRig {
     const dx = this.root.position.x - fromX, dz = this.root.position.z - fromZ, l = Math.hypot(dx, dz) || 1;
     this.struck = { x: dx / l, z: dz / l, t: 0 };
     this.flash = 1;
-    this.recoil = Math.max(this.recoil, 1.5);
+    this.jolt(dx, dz);
+    this.recoil = Math.max(this.recoil, 1.5); this.recoilV = 0;
   }
+
+  /** An ordinary blow pushing along (x, z), a direction in the world. */
+  jolt(x: number, z: number) {
+    const l = Math.hypot(x, z) || 1, s = Math.sin(this.facing), c = Math.cos(this.facing);
+    this.push = { x: (x * c - z * s) / l, z: (x * s + z * c) / l };
+    this.pushed = 0;
+  }
+  /** Which way the last blow shoved, as seen by the one it hit, and how long ago. */
+  private push = { x: 0, z: -1 };
+  private pushed = 9;
+  private recoilV = 0;
 
   /** React to losing health since the last frame. */
   private react(e: EnemyView, dt: number) {
     if (this.lastHp >= 0 && e.hp < this.lastHp && e.state !== EnemyState.Dead) {
       const share = Math.min(1, ((this.lastHp - e.hp) / Math.max(1, e.maxHp)) * 4);
       this.flash = 1;
-      this.recoil = Math.max(this.recoil, 0.55 + share * 0.45);
+      this.recoil = Math.max(this.recoil, 0.75 + share * 0.45); this.recoilV = 0;
+      if (this.pushed > 0.15) this.push = { x: 0, z: -1 };
       this.stall = 0.06 + share * 0.05;
     }
     this.lastHp = e.hp;
     const lit = this.flash > 0.02;
     this.flash *= Math.exp(-14 * dt);
-    this.recoil *= Math.exp(-9 * dt);
+    // Knocked off balance, back past upright, and still: a spring, not a slide.
+    this.pushed += dt;
+    for (let left = Math.min(dt, 0.1); left > 1e-5; left -= 0.008) {
+      const h = Math.min(left, 0.008);
+      this.recoilV += (-230 * this.recoil - 15 * this.recoilV) * h;
+      this.recoil += this.recoilV * h;
+    }
     // For its first moments the flash is on but unseen, so its shader is ready before the first blow.
     if (lit || this.overlaid || this.t < 2) {
       const on = this.flash > 0.02 || this.t < 2;
@@ -331,7 +376,7 @@ export class EnemyRig {
     if (this.currentAnim && Math.abs(this.currentAnim.speedRatio - tempo) > 0.01) this.currentAnim.speedRatio = tempo;
     // Size of the target decides how far it's shoved: a boss barely moves.
     const heavy = (ENEMY_SIZE[this.kind]?.radius ?? 1) > 1.6 ? 0.35 : 1;
-    this.body.position.z = -this.recoil * 0.38 * heavy;
+    this.body.position.z = this.push.z * this.recoil * 0.38 * heavy;
     const squash = Math.max(0.002, this.flash * 0.1 * heavy); // never quite even, as in CharacterRig
     if (this.kind !== "heart") this.body.scaling.set(1 + squash, 1 - squash, 1 + squash);
     return heavy;
@@ -366,13 +411,15 @@ export class EnemyRig {
 
     this.measure(e, dt);
     const ai = ENEMY_KINDS[this.kind]?.ai;
+    // Caught sight of someone: they start, and come down ready for a fight.
+    this.startled = e.state === EnemyState.Chase && this.lastState === EnemyState.Idle && this.speed < 1.5 ? 0 : this.startled + dt;
     this.stateFor = e.state === this.lastState ? this.stateFor + dt : 0;
     if (this.animGroups.length) {
       const fresh = e.state !== this.lastState;
       this.lastState = e.state;
       switch (e.state) {
-        case EnemyState.Idle: // strolling home, or standing
-        case EnemyState.Chase: this.travel(); break;
+        case EnemyState.Idle: this.travel(dt); break; // strolling home, or standing
+        case EnemyState.Chase: this.antic = 0; this.travel(); break;
         case EnemyState.Telegraph: this.windUp(ai ?? "wretch"); break;
         case EnemyState.Attack:
           // A charge is run, not punched; everything else lets its blow go.
@@ -404,12 +451,12 @@ export class EnemyRig {
     }
     if (e.state === EnemyState.Stagger) { lean = -0.25; wobble = Math.sin(this.t * 12) * 0.12; }
     this.lean = damp(this.lean, lean, 10, dt);
-    this.body.rotation.x = this.lean - this.recoil * 0.42 * heavy;
+    this.body.rotation.x = this.lean + this.push.z * this.recoil * 0.42 * heavy;
     // Wings and fins bank into a turn; feet lean into it a little. Fliers pitch forward as they speed up.
     const airborne = ai === "flyer" || ai === "sea";
     this.bank = damp(this.bank, dead ? 0 : clamp(-this.turning * (airborne ? 0.22 : 0.07) * Math.min(1, this.speed / 3), airborne ? -0.6 : -0.18, airborne ? 0.6 : 0.18), 6, dt);
     if (airborne && !dead && e.state === EnemyState.Chase) this.body.rotation.x += Math.min(0.28, this.speed * 0.035);
-    this.body.rotation.z = wobble + this.bank;
+    this.body.rotation.z = wobble + this.bank - this.push.x * this.recoil * 0.42 * heavy;
     if (e.state !== EnemyState.Chase && e.state !== EnemyState.Idle) this.bounding = 0;
     this.bound = damp(this.bound, this.bounding, 9, dt);
     if (this.bound > 0.02) {
@@ -421,10 +468,17 @@ export class EnemyRig {
       const squat = landing * 0.14 * this.bound;
       this.body.scaling.x *= 1 + squat; this.body.scaling.z *= 1 + squat; this.body.scaling.y *= 1 - squat;
     } else this.body.position.y = 0;
+    if (this.startled < 0.42 && !dead && this.kind !== "heart") {
+      const u = this.startled / 0.42, hop = u < 0.25 ? 0 : Math.sin(((u - 0.25) / 0.75) * Math.PI), dipped = u < 0.25 ? Math.sin((u / 0.25) * Math.PI) : 0;
+      this.body.position.y += hop * 0.32 * heavy * (ENEMY_SIZE[this.kind]?.height ?? 1.4);
+      const tall = 1 + hop * 0.1 - dipped * 0.16, wide = 1 / Math.sqrt(tall);
+      this.body.scaling.x *= wide; this.body.scaling.z *= wide; this.body.scaling.y *= tall;
+      this.body.rotation.x -= hop * 0.18;
+    }
     // Struck hard: shiver through the freeze, then fly if that was the end of it.
     this.struck.t += dt;
     const shiver = tremble && this.struck.t < 0.05 ? (Math.random() - 0.5) * 0.2 * tremble * heavy : 0;
-    this.body.position.x = shiver;
+    this.body.position.x = shiver + this.push.x * this.recoil * 0.3 * heavy;
     if (dead && !this.flight && this.struck.t < 0.4 && heavy === 1 && this.kind !== "heart" && this.kind !== "dummy") {
       this.flight = { vx: this.struck.x * 13, vy: 8, vz: this.struck.z * 13, x: 0, y: 0, z: 0, spin: 0 };
     }

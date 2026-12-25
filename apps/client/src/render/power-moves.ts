@@ -1,4 +1,6 @@
-import { ART, FINISHER_WINDUP, GRASP, GREAT, KING, SEVER, WINDUP, type ClassArtKind, type SkillFxKind } from "@worlds-edge/shared";
+import { ART, GRASP, GREAT, KING, SEVER, WINDUP, type ClassArtKind, type SkillFxKind } from "@worlds-edge/shared";
+import { SWINGS, SWING_FPS } from "./combos.ts";
+import { MOMENTS, MOMENT_FPS, type MomentName } from "./moments.ts";
 import { CLIPS, CLIP_CHANNELS, CLIP_FPS } from "./signatures.ts";
 
 /**
@@ -10,10 +12,13 @@ import { CLIPS, CLIP_CHANNELS, CLIP_FPS } from "./signatures.ts";
  * the wind-up lasts; after contact it is in seconds.
  *
  * A key is a pose of the whole body, but the body never moves as one piece:
- * see `PowerPose.between`. The class arts were keyed in Blender instead, and
- * are played back frame by frame (signatures.ts).
+ * see `PowerPose.between`. The class arts and the ordinary three-hit combos were
+ * keyed in Blender instead, and are played back frame by frame (signatures.ts,
+ * combos.ts); so is everything a hero does between the blows (moments.ts).
  */
-export type MoveName = SkillFxKind | "finisher-saber" | "finisher-vanguard" | "finisher-lancer" | "crater" | "gather-spear" | "gather-moon" | "gather-peak";
+/** One blow of a class's combo: "saber-1" to "archer-3", or "saber-1b" from its second string. */
+export type SwingName = `${"saber" | "vanguard" | "lancer" | "archer"}-${1 | 2 | 3}${"" | "b"}`;
+export type MoveName = SkillFxKind | SwingName | MomentName | "crater" | "gather-spear" | "gather-moon" | "gather-peak";
 
 /**
  * One pose, in radians and metres. Arms: x negative swings forward and up
@@ -34,7 +39,7 @@ export interface Pose {
   /** How far a bow is drawn. */
   draw: number;
 }
-const REST: Pose = {
+export const REST: Pose = {
   y: 0, z: 0, pitch: 0.05, yaw: 0, roll: 0, head: 0, aLx: -0.3, aLz: -0.25, eL: -0.5, aRx: -0.3, aRz: 0.25, eR: -0.5,
   lL: -0.25, lR: 0.25, kL: 0.35, kR: 0.2, cape: 0.4, s: 1, grip: 2.4, draw: 0,
 };
@@ -77,7 +82,7 @@ const TURN = Math.PI * 2;
 const SLAM_HIT: Partial<Pose> = { y: -0.46, z: 0.15, pitch: 0.92, head: -0.55, aLx: -1.25, aLz: 0.12, eL: 0, aRx: -1.25, aRz: -0.12, eR: 0, lL: -1.25, kL: 1.45, lR: 0.55, kR: 0.8, cape: 1.5, s: 0.9, grip: 3 };
 const LANDED: Partial<Pose> = { y: -0.55, z: 0.1, pitch: 0.55, yaw: -0.25, head: -0.5, aLx: 0.75, aLz: -1.05, eL: -0.2, aRx: -0.75, aRz: 0.2, eR: 0, lL: -1.35, kL: 1.7, lR: 0.35, kR: 1.5, cape: 1.6, s: 0.9, grip: 2.9 };
 
-type Keyed = Exclude<MoveName, ClassArtKind>;
+type Keyed = Exclude<MoveName, ClassArtKind | SwingName | MomentName>;
 const MOVES: Record<Keyed, Move> = {
   // --- Titan ---------------------------------------------------------------------
   /** Crouch, leap with both fists overhead, hammer the ground. */
@@ -273,29 +278,12 @@ const MOVES: Record<Keyed, Move> = {
     key(0.05, "snap", { y: -0.24, z: 0.42, pitch: 0.38, yaw: -0.35, head: -0.2, aLx: -1.85, aLz: 0.35, eL: 0, aRx: 0.9, aRz: 0.6, eR: -0.4, lL: -1.2, kL: 1.1, lR: 0.95, kR: 0.1, cape: 1.7, s: 1.06, grip: 2.2 }),
     key(0.32, "out", { y: -0.24, z: 0.3, pitch: 0.28, yaw: -0.28, head: -0.15, aLx: -1.75, aLz: 0.35, eL: -0.1, aRx: 0.7, aRz: 0.55, eR: -0.4, lL: -1.1, kL: 1.05, lR: 0.9, kR: 0.2, cape: 0.9, grip: 2.2 })),
 
-  // --- The third hit of each combo --------------------------------------------------------
-  /** Off the ground, blade behind the head, and straight down through them. */
-  "finisher-saber": move(0, 0.42,
-    key(-0.35, "out", { y: 0.62, pitch: -0.42, yaw: 0.2, head: 0.15, aLx: -2.8, aLz: 0.2, eL: -0.9, aRx: -2.95, aRz: -0.05, eR: -0.95, lL: 0.25, kL: 1.1, lR: 0.75, kR: 1.4, cape: 1.2, s: 1.12, grip: 2.05 }),
-    key(0, "snap", { y: -0.4, z: 0.3, pitch: 0.72, yaw: -0.2, head: -0.45, aLx: -1.05, aLz: 0.2, eL: 0, aRx: -1.1, aRz: -0.1, eR: 0, lL: -1.25, kL: 1.35, lR: 0.85, kR: 0.3, cape: 1.8, s: 0.94, grip: 2.75 }),
-    key(0.2, "out", { y: -0.4, z: 0.28, pitch: 0.66, yaw: -0.26, head: -0.45, aLx: -0.9, aLz: 0.15, eL: -0.05, aRx: -0.95, aRz: -0.12, eR: 0, lL: -1.2, kL: 1.3, lR: 0.85, kR: 0.3, cape: 0.7, grip: 2.75 })),
-  /** Shield aside, a stride in, and a flat cleave from the hips. */
-  "finisher-vanguard": move(0, 0.42,
-    key(-0.35, "out", { y: -0.12, z: -0.12, pitch: 0.05, yaw: 1.35, aLx: -1.1, aLz: 0.3, eL: -0.6, aRx: -1.4, aRz: 1.5, eR: -0.7, lL: -0.4, kL: 0.6, lR: 0.55, kR: 0.8, s: 0.96, grip: 2.7 }),
-    key(0, "snap", { y: -0.3, z: 0.34, pitch: 0.34, yaw: -0.95, roll: -0.12, head: -0.15, aLx: 0.6, aLz: -0.8, eL: -0.5, aRx: -1.55, aRz: 0.15, eR: 0, lL: -1.2, kL: 1.15, lR: 0.95, kR: 0.15, cape: 1.7, s: 1.04, grip: 3.05 }),
-    key(0.18, "out", { y: -0.3, z: 0.3, pitch: 0.36, yaw: -1.35, roll: -0.12, head: -0.1, aLx: 0.6, aLz: -0.8, eL: -0.5, aRx: -1.4, aRz: -0.3, eR: 0, lL: -1.15, kL: 1.1, lR: 0.95, kR: 0.2, cape: 0.8, grip: 3 })),
-  /** The spear carries them right round: one turn at full reach. */
-  "finisher-lancer": move(0, 0.46,
-    key(-0.35, "out", { y: 0.1, pitch: 0.05, yaw: 1.7, aLx: -0.9, aLz: 0.4, eL: -0.6, aRx: -1.4, aRz: 1.45, eR: -0.3, lL: -0.4, kL: 0.8, lR: 0.5, kR: 0.8, grip: 3 }),
-    key(0, "snap", { y: 0.16, z: 0.2, pitch: 0.22, yaw: -0.5, roll: 0.16, aLx: 0.5, aLz: -1.1, eL: -0.2, aRx: -1.5, aRz: 0.5, eR: 0, lL: -0.8, kL: 0.8, lR: 0.7, kR: 0.7, cape: 1.7, s: 1.04, grip: 3.02 }),
-    key(0.17, "out", { y: -0.28, z: 0.24, pitch: 0.34, yaw: -TURN - 0.4, roll: -0.05, head: -0.15, aLx: 0.6, aLz: -1, eL: -0.3, aRx: -1.35, aRz: 0.7, eR: 0, lL: -1.1, kL: 1.15, lR: 0.9, kR: 0.3, cape: 1.6, grip: 3 }),
-    key(0.32, "out", { y: -0.28, z: 0.22, pitch: 0.32, yaw: -TURN - 0.5, head: -0.15, aLx: 0.5, aLz: -0.9, eL: -0.35, aRx: -1.3, aRz: 0.65, eR: 0, lL: -1.05, kL: 1.1, lR: 0.85, kR: 0.3, cape: 0.8, grip: 2.95 })),
   /** What a steep dive leaves behind: one knee, one fist, and a crater. */
   crater: move(0, 0.75, key(0, "snap", LANDED), key(0.42, "out", { ...LANDED, y: -0.5, s: 0.98, cape: 0.6 })),
 };
 
 export const windupOf = (name: MoveName) =>
-  name.startsWith("gather-") ? GREAT.gather : name.startsWith("finisher-") ? FINISHER_WINDUP[name.slice(9)] ?? 0.15 : WINDUP[name as SkillFxKind] ?? 0;
+  name.startsWith("gather-") ? GREAT.gather : name in SWINGS ? SWINGS[name].lead : name in MOMENTS ? MOMENTS[name as MomentName].lead : WINDUP[name as SkillFxKind] ?? 0;
 
 const EASE: Record<Exclude<Ease, "snap">, (t: number) => number> = {
   out: (t) => 1 - (1 - t) ** 3,
@@ -303,8 +291,12 @@ const EASE: Record<Exclude<Ease, "snap">, (t: number) => number> = {
   inOut: (t) => t * t * (3 - 2 * t),
 };
 
-interface Clip { lead: number; end: number; blows: number[]; frames: number[][] }
-const clips = new Map<string, Clip>(Object.entries(CLIPS).map(([name, c]) => [name, { ...c, end: (c.frames.length - 1) / CLIP_FPS - c.lead }]));
+interface Clip { fps: number; lead: number; end: number; blows: number[]; frames: number[][]; free?: true; armed?: true; stay?: true; round?: number }
+const clips = new Map<string, Clip>([[CLIPS, CLIP_FPS], [SWINGS, SWING_FPS], [MOMENTS, MOMENT_FPS]].flatMap(([set, fps]) =>
+  Object.entries(set as typeof SWINGS).map(([name, c]): [string, Clip] => [name, { ...c, fps: fps as number, end: (c.frames.length - 1) / (fps as number) - c.lead }])));
+/** Seconds one blow takes to flow out of the one before it. */
+const HANDOVER = 0.055;
+const around = (from: number, to: number) => { const d = (to - from) % TURN; return from + (d > Math.PI ? d - TURN : d < -Math.PI ? d + TURN : d); };
 const clamp = (v: number) => Math.max(0, Math.min(1, v));
 
 /** Plays one power move at a time and says what shape the body is in. */
@@ -321,6 +313,10 @@ export class PowerPose {
   private readonly now: Pose = { ...REST };
   /** The pose a held power leaves off in, which the throw carries on from. */
   private before: Pose | null = null;
+  /** How much of the body the last blow still had when this one took over. */
+  private taken = 0;
+  /** An ordinary blow rather than a power: the legs can go on running under it. */
+  combo = false;
   /** 0–1: how much of the body this move has hold of. */
   weight = 0;
   /** 0–1 for the two or three frames round a blow: arms and weapon are drawn out along their path. */
@@ -328,15 +324,20 @@ export class PowerPose {
 
   /** Begin. `windup` counts down to contact; `known` = contact comes when the clock says so (your own combo). */
   start(name: MoveName, windup = windupOf(name), known = false) {
-    this.before = this.holding ? { ...this.now } : null;
     this.clip = clips.get(name) ?? null;
+    this.combo = name in SWINGS;
+    // One blow of a combo is thrown from wherever the last left the body, not from a standing start.
+    this.taken = this.combo && this.move ? this.weight : 0;
+    this.before = this.holding || this.taken ? { ...this.now } : null;
+    if (this.before && this.clip) this.before.yaw = around(this.clip.frames[0][CLIP_CHANNELS.indexOf("yaw")] / 1000, this.before.yaw);
     this.move = this.clip ? { keys: [], end: this.clip.end, strain: 0 } : MOVES[name as Keyed];
     this.name = name;
     this.windup = windup;
     this.t = -windup;
     this.landed = known || windup === 0;
-    this.weight = windup === 0 ? 1 : 0;
+    this.weight = windup === 0 ? 1 : this.taken;
     this.smear = 0;
+    this.leaving = 0;
   }
 
   /** The server says it has landed. */
@@ -346,10 +347,23 @@ export class PowerPose {
     if (this.t < 0) this.t = 0;
   }
 
-  stop() { this.move = null; this.clip = null; this.name = null; this.weight = 0; this.smear = 0; }
+  stop() { this.move = null; this.clip = null; this.combo = false; this.before = null; this.name = null; this.weight = 0; this.smear = 0; }
 
   /** Skip the hold and give the body back (the player has moved on). */
   hurry() { if (this.move) this.t = Math.max(this.t, this.move.end - 0.2); }
+
+  /** Let the body go again, wherever it has got to. */
+  letGo(seconds = 0.14) { if (this.move && !this.leaving) this.leaving = this.leaveFor = seconds; }
+  private leaving = 0;
+  private leaveFor = 0.14;
+
+  get goingOff() { return this.leaving > 0; }
+  /** For a clip that goes round: when its lap begins. */
+  private get lapFrom() { const c = this.clip; return c?.round === undefined ? null : c.round / c.fps - c.lead; }
+  /** Seconds into the lap of a clip that goes round (−1: not there yet, or it doesn't). */
+  get lap() { const from = this.lapFrom; return from === null || this.t < from ? -1 : this.t - from; }
+  /** Join in part way: straight to the lap. */
+  skipIn() { this.t = this.lapFrom ?? this.t; }
 
   /** A great power is up in the air over their head. */
   get holding() { return this.move?.holds === true; }
@@ -357,6 +371,12 @@ export class PowerPose {
   get windingUp() { return this.move !== null && this.t < 0; }
   /** Made in Blender, where the feet were already put on the ground. */
   get filmed() { return this.clip !== null; }
+  /** The height is that of the hips themselves: tumbling or lying down, it isn't the feet that are on the ground. */
+  get free() { return this.clip?.free === true; }
+  /** 0–1: slower to take hold of the weapon than of the body, and quicker to give it back. */
+  get hold() { const m = this.move; return m ? Math.min(1, (this.t + this.windup) / 0.22, this.clip?.stay ? 1 : (m.end - this.t) / 0.5) : 0; }
+  /** Says how the weapon is held (everything but some of the moments does). */
+  get armed() { return this.clip === null || !(this.name! in MOMENTS) || this.clip.armed === true; }
   /** 0–1 through the wind-up. */
   get charge() { return this.windup > 0 ? Math.min(1, 1 + this.t / this.windup) : 1; }
 
@@ -372,9 +392,13 @@ export class PowerPose {
       // Late news: hold at contact, but not for ever.
       if (this.t > 0.4) { this.stop(); return null; }
     }
-    if (this.t >= m.end) { this.stop(); return null; }
+    const stays = this.clip?.stay === true;
+    if (this.clip?.round !== undefined) { const lap = m.end - this.lapFrom!; while (this.t >= m.end) this.t -= lap; }
+    else if (stays) this.t = Math.min(this.t, m.end);
+    else if (this.t >= m.end) { this.stop(); return null; }
+    if (this.leaving && (this.leaving -= dt) <= 0) { this.stop(); return null; }
     const t = this.landed ? this.t : Math.min(this.t, -0.001);
-    if (this.clip) this.play(this.clip, t); else this.between(m, t);
+    if (this.clip) { this.play(this.clip, t, this.now); this.handOver(); } else this.between(m, t);
     // Muscles shake as the coil tightens.
     if ((this.t < 0 || m.holds) && m.strain) {
       const shake = m.strain * this.charge ** 2 * 0.045, beat = this.t + this.held;
@@ -387,17 +411,30 @@ export class PowerPose {
       this.now.yaw += Math.sin(this.t * 97) * pull; this.now.roll += Math.sin(this.t * 123) * pull; this.now.aLx += Math.sin(this.t * 139) * pull * 1.6; this.now.aRx += Math.cos(this.t * 131) * pull * 1.6;
     }
     // Take the body over fast, and give it back gently.
-    const into = this.before ? 1 : this.windup > 0 ? Math.min(1, (this.t + this.windup) / Math.min(0.07, this.windup * 0.4)) : 1;
-    this.weight = Math.min(into, Math.min(1, (m.end - this.t) / 0.2));
+    const into = this.before && !this.combo ? 1 : this.windup > 0 ? Math.min(1, (this.t + this.windup) / Math.min(0.07, this.windup * 0.4)) : 1;
+    this.weight = Math.min(Math.max(this.taken, into), stays ? 1 : Math.min(1, (m.end - this.t) / 0.2));
+    if (this.leaving) this.weight *= this.leaving / this.leaveFor;
     return this.now;
   }
 
+  /** Out of the last blow and into this one. */
+  private handOver() {
+    if (!this.before || !this.combo) return;
+    const e = clamp((this.t + this.windup) / HANDOVER), k = 1 - e * e * (3 - 2 * e);
+    if (k <= 0) { this.before = null; return; }
+    for (const c of CHANNELS) this.now[c] += (this.before[c] - this.now[c]) * k;
+  }
+
+  /** The pose `t` seconds from contact, for working out where a blade was between two frames. */
+  at(t: number, into: Pose) { if (this.clip) { const smear = this.smear; this.play(this.clip, t, into); this.smear = smear; } }
+
   /** Where a move made in Blender is, `t` seconds after contact. */
-  private play(c: Clip, t: number) {
-    const f = Math.max(0, Math.min(c.frames.length - 1.001, (t + c.lead) * CLIP_FPS)), i = Math.floor(f), a = c.frames[i], b = c.frames[i + 1];
-    for (let n = 0; n < CLIP_CHANNELS.length; n++) this.now[CLIP_CHANNELS[n]] = (a[n] + (b[n] - a[n]) * (f - i)) / 1000;
+  private play(c: Clip, t: number, into: Pose) {
+    const f = Math.max(0, Math.min(c.frames.length - 1.001, (t + c.lead) * c.fps)), i = Math.floor(f), a = c.frames[i], b = c.frames[i + 1];
+    for (let n = 0; n < CLIP_CHANNELS.length; n++) into[CLIP_CHANNELS[n]] = (a[n] + (b[n] - a[n]) * (f - i)) / 1000;
     this.smear = 0;
-    for (const blow of c.blows) this.smear = Math.max(this.smear, f <= blow ? clamp((f - blow + 1.6) / 1.2) : clamp(1 - (f - blow) / 1.8));
+    const slow = c.fps / 30;
+    for (const blow of c.blows) this.smear = Math.max(this.smear, f <= blow ? clamp((f - blow + 1.6 * slow) / (1.2 * slow)) : clamp(1 - (f - blow) / (1.8 * slow)));
   }
 
   /**

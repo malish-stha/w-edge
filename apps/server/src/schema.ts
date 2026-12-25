@@ -58,6 +58,9 @@ export const Player = schema({
   party: t.string(),
   /** 0..1 while a teammate is reviving this (downed) player. */
   reviveProgress: t.float32(),
+  /** What they are doing for the fun of it ("" for nothing), and a number that changes each time one begins. */
+  emote: t.string(),
+  emoteCount: t.uint8(),
 }, "Player");
 export type Player = SchemaType<typeof Player>;
 

@@ -758,3 +758,22 @@ legend { margin-bottom: 3px; padding: 0; }
 .moves strong { color: var(--accent); }
 .moves kbd { justify-self: end; align-self: start; padding: 0 7px; border: 1px solid var(--line); border-radius: 3px; font: inherit; font-size: 12px; white-space: nowrap; }
 .moves kbd.none { visibility: hidden; }
+
+/* The emote wheel. */
+#emotes { --r: 138px; position: absolute; inset: 0; display: grid; place-items: center; }
+#emotes .ring { position: relative; width: calc(var(--r) * 2 + 116px); aspect-ratio: 1; border-radius: 50%; background: rgba(var(--ink), 0.62); border: 1px solid var(--line); animation: wheel 0.14s var(--out); }
+@keyframes wheel { 0% { opacity: 0; transform: scale(0.9); } }
+.emote { position: absolute; left: 50%; top: 50%; width: 64px; margin: -36px 0 0 -32px; text-align: center; transform: translate(calc(var(--x) * var(--r)), calc(var(--y) * var(--r))); transition: transform 0.12s var(--out); }
+.emote .hex { margin: 0 auto; width: 64px; height: 71px; }
+.emote .art svg { width: 34px; height: 34px; }
+.emote kbd { position: relative; margin-top: -11px; }
+.emote.on { transform: translate(calc(var(--x) * var(--r) * 1.05), calc(var(--y) * var(--r) * 1.05)) scale(1.18); }
+.emote.on .hex { background: var(--accent); }
+.emote.on .art { color: var(--accent); }
+#emotes .middle { position: absolute; inset: 0; margin: auto; width: 150px; height: 62px; display: flex; flex-direction: column; justify-content: center; text-align: center; }
+#emotes strong { font: 600 25px/1.1 var(--display); }
+#emotes .middle span { font-size: 12.5px; line-height: 1.3; color: var(--muted); min-height: 16px; }
+#emotes.barred .hex { opacity: 0.4; }
+#emotes.barred .middle span { color: var(--error); }
+@media (max-width: 720px), (max-height: 520px) { #emotes { --r: 104px; } .emote .hex { width: 52px; height: 58px; } }
+@media (prefers-reduced-motion: reduce) { #emotes .ring { animation: none; } .emote { transition: none; } }

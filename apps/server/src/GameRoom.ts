@@ -1,7 +1,7 @@
 import { Room, ServerError, type AuthContext, type Client } from "colyseus";
 import {
   Buttons, CLASSES, CLASS_ARTS, COLOSSUS, DOWN_SECONDS, HP_REGEN, HP_REGEN_DELAY, LEVEL_XP, MANTLES, MAX_LEVEL, Mode, PATCH_RATE, TICK_RATE, UNLOCK_LEVELS,
-  createMoveState, createStepEvents, defaultMantlePathFor, defaultTechniqueFor, gearDef, levelForXp, pathsForMantle, stepMovement, techniquesForClass,
+  canEmote, createMoveState, createStepEvents, defaultMantlePathFor, defaultTechniqueFor, endsEmote, gearDef, levelForXp, pathsForMantle, startEmote, stepMovement, techniquesForClass,
   type Fx, type PingKind, type PingMessage, type World,
 } from "@worlds-edge/shared";
 import { authConfig, verifySession } from "./auth.ts";
@@ -15,6 +15,8 @@ import { MoveInput, Player, WorldState } from "./schema.ts";
 
 const AUTOSAVE_MS = 20_000;
 const RECONNECT_SECONDS = 20;
+/** Seconds between one emote and the next. */
+const EMOTE_WAIT = 0.4;
 /** How long someone taking over their held place has to arrive before their party lets go of them. */
 const TAKEOVER_SECONDS = 15;
 
@@ -26,6 +28,8 @@ export interface JoinAuth { accountId: number; character: StoredCharacter; gear:
 /** Server-only facts about a connected player. */
 export interface Meta {
   characterId: number; lastHurt: number;
+  /** When their emote began, and when it is over. */
+  emoteAt: number; emoteUntil: number;
   /** A test character (see dev:kit), and whether its powers come straight back. */
   tester: boolean; tireless: boolean;
   /** Practice hits for a test character: seconds to the next one, or -1 when off. */
@@ -112,6 +116,7 @@ export abstract class GameRoom extends Room<{ state: WorldState; input: MoveInpu
       this.state.players.forEach((player, sid) => {
         for (const input of this.inputs.get(sid)) {
           const wasDown = player.downTime > 0;
+          if (player.emote && endsEmote(input)) player.emote = "";
           stepMovement(player, input, ctx.dt, this.world, ev);
           if (ev.teleportedFrom) {
             const [fx, fy, fz] = ev.teleportedFrom;
@@ -158,6 +163,7 @@ export abstract class GameRoom extends Room<{ state: WorldState; input: MoveInpu
         player.art2Cooldown = Math.max(0, player.art2Cooldown - ctx.dt);
         player.art3Cooldown = Math.max(0, player.art3Cooldown - ctx.dt);
         const meta = this.meta.get(sid);
+        if (player.emote && (!canEmote(player) || this.now() > (meta?.emoteUntil ?? 0))) player.emote = "";
         if (meta?.tireless && authConfig.devLogin) {
           player.abilityCooldown = Math.min(player.abilityCooldown, TIRELESS_COOLDOWN);
           player.ability2Cooldown = Math.min(player.ability2Cooldown, TIRELESS_COOLDOWN);
@@ -198,6 +204,12 @@ export abstract class GameRoom extends Room<{ state: WorldState; input: MoveInpu
     this.clock.setInterval(() => { void this.saveAll(); }, AUTOSAVE_MS);
     this.registerPartyMessages();
     this.registerGearMessages();
+    this.onMessage("emote", (client, msg: { id?: unknown }) => {
+      const p = this.state.players.get(client.sessionId), meta = this.meta.get(client.sessionId), now = this.now();
+      if (!p || !meta || now - meta.emoteAt < EMOTE_WAIT) return;
+      const lasts = startEmote(p, msg?.id);
+      if (lasts !== null) { meta.emoteAt = now; meta.emoteUntil = now + lasts; }
+    });
     this.registerDevMessages();
   }
 
@@ -212,6 +224,7 @@ export abstract class GameRoom extends Room<{ state: WorldState; input: MoveInpu
     if (!p || !meta || p.downTime > 0) return;
     if (this.combat.interceptDamage(sid, p)) return;
     meta.lastHurt = this.now();
+    p.emote = "";
     amount = Math.max(1, Math.round(this.combat.soften(sid, p, amount * this.gear(sid).taken)));
     p.hp = Math.max(0, p.hp - amount);
     p.vx += knockX * power; p.vz += knockZ * power; p.vy = Math.max(p.vy, 5);
@@ -554,7 +567,7 @@ export abstract class GameRoom extends Room<{ state: WorldState; input: MoveInpu
     // Two sign-ins at the same moment both pass the check in onAuth; only the first gets in.
     if (onlineCharacters.has(character.id)) throw new ServerError(409, "That character is already in the world.");
     onlineCharacters.add(character.id);
-    this.meta.set(client.sessionId, { characterId: character.id, lastHurt: -100, tester: character.tester, tireless: character.tester, spar: -1 });
+    this.meta.set(client.sessionId, { characterId: character.id, lastHurt: -100, emoteAt: -100, emoteUntil: 0, tester: character.tester, tireless: character.tester, spar: -1 });
 
     const player = new Player();
     const spawn = this.spawnPoint(character);
@@ -587,6 +600,8 @@ export abstract class GameRoom extends Room<{ state: WorldState; input: MoveInpu
     player.giant = 0;
     // Schema fields start undefined: give every server-owned number a real value.
     player.reviveProgress = 0;
+    player.emote = "";
+    player.emoteCount = 0;
     player.away = 0;
     player.party = Parties.partyId(character.id);
     this.outfits.join(client.sessionId, player, character.id, gear); // sets health from armour

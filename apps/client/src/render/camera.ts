@@ -60,6 +60,10 @@ export class FollowCamera {
   closeUp(seconds: number) { this.dramaFor = seconds; }
   release() { this.dramaFor = 0; }
 
+  /** Metres to look lower than usual, for as long as this is set: at someone sitting, or showing off, with nothing to aim at. */
+  lower = 0;
+  private low = 0;
+
   update(px: number, py: number, pz: number, yaw: number, pitch: number, zoom: number, speed: number, dt: number) {
     // Follow a point cleanly above the head & feather crest so the center crosshair doesn't occlude them.
     const k = 1 - Math.exp(-18 * dt);
@@ -72,7 +76,8 @@ export class FollowCamera {
     this.roomFor -= dt;
     const wanted = this.roomFor > 0 ? this.room : 0;
     this.back += (wanted - this.back) * (1 - Math.exp(-(wanted > this.back ? 3.2 : 2.2) * dt));
-    const ty = py + 2.35 - drama * 0.55 + this.back * 1.1;
+    this.low += (this.lower - this.low) * (1 - Math.exp(-3.5 * dt));
+    const ty = py + 2.35 - this.low - drama * 0.55 + this.back * 1.1;
     this.target.x += (px - this.target.x) * k;
     this.target.y += (ty - this.target.y) * k;
     this.target.z += (pz - this.target.z) * k;

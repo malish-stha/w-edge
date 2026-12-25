@@ -545,7 +545,7 @@ export class Hud {
       if (el.textContent !== text) el.textContent = text;
       el.classList.toggle("away", p.away);
       style(el, "--outfit", p.outfit);
-      const s = project(p.x, p.y + 2.5, p.z);
+      const s = project(p.x, p.y + 2.5 - (p.emote === "sit" ? 0.95 : 0), p.z);
       if (s) {
         el.style.display = "";
         el.style.left = `${s.x}px`;

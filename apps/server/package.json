@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/index.ts",
+    "test": "tsx --test src/*.test.ts",
     "build": "esbuild src/index.ts --bundle --platform=node --format=esm --target=node20 --external:colyseus --external:@colyseus/* --external:express --external:jose --external:pg --external:@electric-sql/pglite --outfile=dist/index.js --tsconfig=tsconfig.json",
     "start": "node dist/index.js"
   },

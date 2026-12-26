@@ -41,6 +41,11 @@ export const Player = schema({
   abilityCooldown: t.float32(),
   ability2Cooldown: t.float32(),
   exploreCooldown: t.float32(),
+  ability5Cooldown: t.float32(),
+  greatCooldown: t.float32(),
+  art1Cooldown: t.float32(),
+  art2Cooldown: t.float32(),
+  art3Cooldown: t.float32(),
   ultCharge: t.float32(),
   giant: t.uint8(),
   technique: t.string(),
@@ -53,6 +58,9 @@ export const Player = schema({
   party: t.string(),
   /** 0..1 while a teammate is reviving this (downed) player. */
   reviveProgress: t.float32(),
+  /** What they are doing for the fun of it ("" for nothing), and a number that changes each time one begins. */
+  emote: t.string(),
+  emoteCount: t.uint8(),
 }, "Player");
 export type Player = SchemaType<typeof Player>;
 
@@ -106,6 +114,6 @@ export const MoveInput = schema({
   moveZ: t.int8(),
   yaw: t.float32(),
   pitch: t.float32(),
-  buttons: t.uint16(),
+  buttons: t.uint32(),
 }, "MoveInput");
 export type MoveInput = SchemaType<typeof MoveInput>;

@@ -19,8 +19,8 @@ const SHADOWS: Record<QualityName, { size: number; extent: number } | null> = {
 
 /**
  * The look of the frame: sun shadows around the camera and a light colour grade
- * (contrast, a touch more saturation, a soft vignette). Low quality skips both;
- * medium adds FXAA, high adds MSAA and a gentle bloom on bright sky and foam.
+ * (contrast, a touch more saturation, a soft vignette) with bloom on the sun,
+ * spells and foam. Low quality skips both; medium adds FXAA, high adds MSAA.
  */
 export class Atmosphere {
   readonly shadows: ShadowGenerator | null = null;
@@ -44,40 +44,43 @@ export class Atmosphere {
       gen.bias = 0.0012;
       gen.normalBias = 0.03;
       // Soft, light shadows suit the painted look better than black ones.
-      gen.darkness = 0.22;
+      gen.darkness = 0.12;
       gen.transparencyShadow = false;
       this.shadows = gen;
     }
 
     if (quality !== "low") {
-      const pipe = new DefaultRenderingPipeline("look", false, scene, [camera]);
+      // Half-float light, so the sun and spells can be brighter than white and bloom.
+      const pipe = new DefaultRenderingPipeline("look", true, scene, [camera]);
+      this.pipe = pipe;
       pipe.imageProcessingEnabled = true;
       const ip = pipe.imageProcessing;
       ip.contrast = 1.08;
-      ip.exposure = 1.0;
+      ip.exposure = 1.04;
       ip.colorCurvesEnabled = true;
       const curves = new ColorCurves();
-      curves.globalSaturation = 4;
+      // Cool shadows under warm highlights.
+      curves.shadowsHue = 225;
+      curves.shadowsDensity = 14;
       curves.highlightsHue = 40;
       curves.highlightsDensity = 8;
-      curves.highlightsSaturation = 10;
       ip.colorCurves = curves;
       ip.vignetteEnabled = true;
-      ip.vignetteWeight = 1.4;
-      ip.vignetteStretch = 0.4;
-      ip.vignetteColor = new Color4(0.08, 0.12, 0.2, 0);
-      if (quality === "high") {
-        pipe.samples = 4;
-        pipe.bloomEnabled = true;
-        pipe.bloomThreshold = 0.86;
-        pipe.bloomWeight = 0.22;
-        pipe.bloomKernel = 48;
-        pipe.bloomScale = 0.5;
-      } else {
-        pipe.fxaaEnabled = true;
-      }
+      ip.vignetteWeight = 1.1;
+      ip.vignetteStretch = 0.5;
+      ip.vignetteColor = new Color4(0.05, 0.07, 0.16, 0);
+      pipe.bloomEnabled = true;
+      pipe.bloomThreshold = 0.92;
+      pipe.bloomScale = quality === "high" ? 0.5 : 0.35;
+      pipe.bloomKernel = quality === "high" ? 72 : 40;
+      pipe.bloomWeight = 0.32;
+      if (quality === "high") pipe.samples = 4;
+      else pipe.fxaaEnabled = true;
     }
   }
+
+  /** The colour grade and bloom run after the scene (medium and high). */
+  readonly pipe: DefaultRenderingPipeline | null = null;
 
   /** Solid models that throw shadows and show them. */
   addCaster(mesh: AbstractMesh, receive = true) {

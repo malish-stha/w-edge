@@ -19,6 +19,9 @@ export class Input {
   private ability2Queued = false;
   private ability3Queued = false;
   private ability4Queued = false;
+  private ability5Queued = false;
+  private greatQueued = false;
+  private artQueued = 0;
   private interactQueued = false;
   private secondaryQueued = false;
   private teleportQueued = false;
@@ -31,18 +34,29 @@ export class Input {
 
   /** Treat input as captured even without pointer lock (automated tests). */
   forceActive = false;
+  /** Player settings. */
+  sensitivity = 1;
+  invertY = false;
+  /** While something else follows the mouse (the emote wheel): it takes the moves, the buttons and the numbers. */
+  borrowed: { move(dx: number, dy: number): void; button(n: number): void; digit(n: number): void } | null = null;
 
   constructor(private canvas: HTMLCanvasElement) {
     window.addEventListener("keydown", (e) => {
       if (e.repeat) return;
       // Typing in a form field (character name, etc.) isn't game input.
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (this.borrowed && /^Digit[1-9]$/.test(e.code)) { this.borrowed.digit(+e.code[5]); e.preventDefault(); return; }
       if (e.code === "Space") this.jumpQueued = true;
       if (e.code === "KeyQ") this.dodgeQueued = true;
       if (e.code === "Digit1") this.abilityQueued = true;
       if (e.code === "Digit2") this.ability2Queued = true;
       if (e.code === "Digit3") this.ability3Queued = true;
       if (e.code === "Digit4") this.ability4Queued = true;
+      if (e.code === "Digit5" || (e.code === "KeyF" && !this.forceActive)) this.ability5Queued = true;
+      if (e.code === "Digit6" || (e.code === "KeyR" && !this.forceActive)) this.greatQueued = true;
+      if (e.code === "KeyZ" || e.code === "Digit7") this.artQueued = 1;
+      if (e.code === "KeyX" || e.code === "Digit8") this.artQueued = 2;
+      if (e.code === "KeyB" || e.code === "Digit9") this.artQueued = 3;
       if (e.code === "KeyE") this.interactQueued = true;
       if (e.code === "ShiftLeft" || e.code === "ShiftRight") {
         const now = performance.now();
@@ -59,7 +73,7 @@ export class Input {
       this.keys.add(e.code);
       this.emit(e.code);
       // Keep the page from scrolling or the browser from acting on game keys.
-      if (this.locked && ["Space", "ControlLeft", "KeyW", "KeyS", "KeyA", "KeyD", "KeyQ", "KeyC", "KeyE", "KeyF", "KeyR", "KeyK", "KeyG", "KeyV", "Tab", "Digit1", "Digit2", "Digit3", "Digit4", "ShiftLeft", "ShiftRight"].includes(e.code)) {
+      if (this.locked && ["Space", "ControlLeft", "KeyW", "KeyS", "KeyA", "KeyD", "KeyQ", "KeyC", "KeyE", "KeyF", "KeyR", "KeyK", "KeyI", "KeyG", "KeyV", "KeyJ", "Backquote", "Tab", "Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7", "Digit8", "Digit9", "KeyZ", "KeyX", "KeyB", "ShiftLeft", "ShiftRight"].includes(e.code)) {
         e.preventDefault();
       }
     });
@@ -70,6 +84,7 @@ export class Input {
     canvas.addEventListener("contextmenu", (e) => e.preventDefault());
     // Left button attacks (holding it keeps the combo going); right button runs class mechanic / guard; middle pings.
     canvas.addEventListener("mousedown", (e) => {
+      if (this.borrowed && this.locked) { e.preventDefault(); this.borrowed.button(e.button); return; }
       if (document.pointerLockElement !== this.canvas) return;
       if (e.button === 0) { this.attackQueued = true; this.mouseDown = true; }
       else if (e.button === 1) { e.preventDefault(); this.emit("MiddleMouse"); }
@@ -81,10 +96,11 @@ export class Input {
       else if (e.button === 2) this.secondaryDown = false;
     });
     document.addEventListener("mousemove", (e) => {
+      if (this.borrowed && this.locked) { this.borrowed.move(e.movementX, e.movementY); return; }
       if (document.pointerLockElement !== this.canvas) return;
-      const sensitivity = 0.0022;
+      const sensitivity = 0.0022 * this.sensitivity, up = this.invertY ? -1 : 1;
       this.yaw += e.movementX * sensitivity;
-      this.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, this.pitch - e.movementY * sensitivity));
+      this.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, this.pitch - e.movementY * sensitivity * up));
       if (Math.abs(e.movementX) + Math.abs(e.movementY) > 1) this.lastLookAt = performance.now();
     });
     canvas.addEventListener("wheel", (e) => {
@@ -114,6 +130,9 @@ export class Input {
     for (const fn of this.listeners.get(code) ?? []) fn();
   }
 
+  /** The great power's key is down (in forced test mode R is the right mouse button). */
+  private get greatDown() { return this.held("Digit6") || (!this.forceActive && this.held("KeyR")); }
+
   private held(...codes: string[]) {
     return codes.some((c) => this.keys.has(c));
   }
@@ -136,6 +155,9 @@ export class Input {
     if (this.ability2Queued) buttons |= Buttons.Ability2Pressed;
     if (this.ability3Queued) buttons |= Buttons.Ability3Pressed;
     if (this.ability4Queued) buttons |= Buttons.Ability4Pressed;
+    if (this.ability5Queued) buttons |= Buttons.Ability5Pressed;
+    if (this.greatQueued || this.greatDown) buttons |= Buttons.GreatHeld;
+    if (this.artQueued) buttons |= [Buttons.Art1Pressed, Buttons.Art2Pressed, Buttons.Art3Pressed][this.artQueued - 1];
     if (this.interactQueued) buttons |= Buttons.InteractPressed;
     if (this.held("KeyE")) buttons |= Buttons.InteractHeld;
     if (this.secondaryQueued) buttons |= Buttons.SecondaryPressed;
@@ -156,6 +178,9 @@ export class Input {
     this.ability2Queued = false;
     this.ability3Queued = false;
     this.ability4Queued = false;
+    this.ability5Queued = false;
+    this.greatQueued = false;
+    this.artQueued = 0;
     this.interactQueued = false;
     this.secondaryQueued = false;
     this.teleportQueued = false;

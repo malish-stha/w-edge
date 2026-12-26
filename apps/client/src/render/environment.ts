@@ -1,19 +1,16 @@
 import type { Scene } from "@babylonjs/core/scene.js";
 import { Mesh } from "@babylonjs/core/Meshes/mesh.js";
 import { VertexData } from "@babylonjs/core/Meshes/mesh.vertexData.js";
-import { CreateGround } from "@babylonjs/core/Meshes/Builders/groundBuilder.js";
 import { CreatePlane } from "@babylonjs/core/Meshes/Builders/planeBuilder.js";
 import { CreateSphere } from "@babylonjs/core/Meshes/Builders/sphereBuilder.js";
 import { ShaderMaterial } from "@babylonjs/core/Materials/shaderMaterial.js";
-import { Color3, Color4 } from "@babylonjs/core/Maths/math.color.js";
-import { Vector3 } from "@babylonjs/core/Maths/math.vector.js";
+import { Color3 } from "@babylonjs/core/Maths/math.color.js";
+import type { Vector3 } from "@babylonjs/core/Maths/math.vector.js";
 import { ISLES, RIM_Z, SEA_LEVEL, isleRadius, type World } from "@worlds-edge/shared";
-import { FOG_COLOR } from "./shaders.ts";
+import type { Daylight } from "./daylight.ts";
 
-const FOG = Color3.FromArray(FOG_COLOR as unknown as number[]);
-/** Toward the sun (the sky's sun disc and the scene's sun light). */
-export const SUN_DIRECTION = new Vector3(0.4, 0.62, 0.68).normalize();
-const SUN_DIR = SUN_DIRECTION;
+/** Same haze for the custom shaders and the scene's standard materials. */
+export const FOG_DENSITY = 1 / 1500;
 
 function hexToRgb(hex: string): [number, number, number] {
   const n = parseInt(hex.slice(1), 16);
@@ -73,11 +70,10 @@ export function buildWorldMesh(scene: Scene, world: World): Mesh {
 
   const mat = new ShaderMaterial("worldMat", scene, { vertex: "world", fragment: "world" }, {
     attributes: ["position", "color"],
-    uniforms: ["worldViewProjection", "cameraPos", "fogColor", "fogDensity"],
+    uniforms: ["worldViewProjection", "cameraPos", "fogColor", "glowColor", "sunDir", "fogDensity", "linearOut"],
   });
   mat.backFaceCulling = false;
-  mat.setColor3("fogColor", FOG);
-  mat.setFloat("fogDensity", 1 / 1400);
+  mat.setFloat("fogDensity", FOG_DENSITY);
   mesh.material = mat;
   mesh.isPickable = false;
   mesh.freezeWorldMatrix();
@@ -92,38 +88,60 @@ export interface Environment {
   setCoasts(on: boolean): void;
 }
 
+/** Rings of the sea's grid: dense around the camera, reaching the horizon. */
+function buildOceanGrid(scene: Scene, rings: number, segments: number): Mesh {
+  const positions: number[] = [0, 0, 0], indices: number[] = [];
+  const inner = 1.2, outer = 3000;
+  for (let r = 0; r < rings; r++) {
+    const radius = inner * (outer / inner) ** (r / (rings - 1));
+    for (let s = 0; s < segments; s++) {
+      const a = ((s + (r % 2) * 0.5) / segments) * Math.PI * 2;
+      positions.push(Math.sin(a) * radius, 0, Math.cos(a) * radius);
+    }
+  }
+  const at = (r: number, s: number) => 1 + r * segments + (s % segments);
+  for (let s = 0; s < segments; s++) indices.push(0, at(0, s), at(0, s + 1));
+  for (let r = 0; r + 1 < rings; r++) {
+    for (let s = 0; s < segments; s++) {
+      const a = at(r, s), b = at(r, s + 1), c = at(r + 1, s), d = at(r + 1, s + 1);
+      if (r % 2) indices.push(a, c, b, b, c, d); else indices.push(a, c, d, a, d, b);
+    }
+  }
+  const mesh = new Mesh("ocean", scene);
+  const data = new VertexData();
+  data.positions = positions;
+  data.indices = indices;
+  data.applyToMesh(mesh);
+  return mesh;
+}
+
 /** Sky dome, ocean that follows the camera, and the waterfall curtain at the rim. */
-export function buildEnvironment(scene: Scene, oceanSubdivisions: number): Environment {
-  scene.clearColor = new Color4(FOG.r, FOG.g, FOG.b, 1);
+export function buildEnvironment(scene: Scene, day: Daylight, detail: { rings: number; segments: number; clouds: boolean; octaves: number; graded: boolean }): Environment {
+  const COMMON = ["fogColor", "glowColor", "sunDir", "fogDensity", "linearOut"];
+  const octaves = `#define OCTAVES ${detail.octaves}`;
 
   // Sky.
-  const sky = CreateSphere("sky", { diameter: 9000, segments: 12, sideOrientation: Mesh.BACKSIDE }, scene);
+  const sky = CreateSphere("sky", { diameter: 9000, segments: 16, sideOrientation: Mesh.BACKSIDE }, scene);
   const skyMat = new ShaderMaterial("skyMat", scene, { vertex: "sky", fragment: "sky" }, {
-    attributes: ["position"], uniforms: ["worldViewProjection", "fogColor", "sunDir"],
+    attributes: ["position"],
+    uniforms: ["worldViewProjection", ...COMMON, "zenithColor", "sunColor", "cloudLit", "cloudShade", "time", "stars", "night", "cover"],
+    defines: detail.clouds ? [octaves, "#define CLOUDS"] : [octaves],
   });
-  skyMat.setColor3("fogColor", FOG);
-  skyMat.setVector3("sunDir", SUN_DIR);
   skyMat.disableDepthWrite = true;
   sky.material = skyMat;
   sky.infiniteDistance = true;
   sky.isPickable = false;
   sky.renderingGroupId = 0;
 
-  // Ocean: a grid that moves with the camera in whole cells so the waves don't swim.
-  const size = 4000;
-  const ocean = CreateGround("ocean", { width: size, height: size, subdivisions: oceanSubdivisions }, scene);
-  const cell = size / oceanSubdivisions;
+  const ocean = buildOceanGrid(scene, detail.rings, detail.segments);
   const oceanMat = new ShaderMaterial("oceanMat", scene, { vertex: "ocean", fragment: "ocean" }, {
     attributes: ["position"],
-    uniforms: ["world", "viewProjection", "time", "cameraPos", "rimZ", "fogColor", "fogDensity", "sunDir", "isles", "coasts"],
-    defines: [`#define ISLE_COUNT ${ISLES.length}`],
+    uniforms: ["world", "viewProjection", "time", "cameraPos", "rimZ", ...COMMON, "isles", "coasts", "zenithColor", "sunColor", "deepColor", "shallowColor", "foamColor", "sunPower"],
+    defines: [`#define ISLE_COUNT ${ISLES.length}`, octaves],
   });
   oceanMat.setFloat("rimZ", RIM_Z);
-  oceanMat.setVector3("sunDir", SUN_DIR);
   oceanMat.setArray4("isles", ISLES.flatMap((isle, i) => [isle.x, isle.z, isleRadius(i), i * 1.7 + 0.3]));
   oceanMat.setFloat("coasts", 1);
-  oceanMat.setColor3("fogColor", FOG);
-  oceanMat.setFloat("fogDensity", 1 / 1400);
   oceanMat.backFaceCulling = false;
   ocean.material = oceanMat;
   ocean.position.y = SEA_LEVEL;
@@ -135,28 +153,50 @@ export function buildEnvironment(scene: Scene, oceanSubdivisions: number): Envir
   fall.position.set(0, SEA_LEVEL - 150, RIM_Z);
   const fallMat = new ShaderMaterial("fallMat", scene, { vertex: "waterfall", fragment: "waterfall" }, {
     attributes: ["position", "uv"],
-    uniforms: ["world", "viewProjection", "time", "cameraPos", "fogColor", "fogDensity"],
+    uniforms: ["world", "viewProjection", "time", "cameraPos", ...COMMON, "shallowColor", "foamColor"],
+    defines: [octaves],
     needAlphaBlending: true,
   });
-  fallMat.setColor3("fogColor", FOG);
-  fallMat.setFloat("fogDensity", 1 / 1400);
   fallMat.backFaceCulling = false;
   fall.material = fallMat;
   fall.isPickable = false;
   fall.freezeWorldMatrix();
 
+  const foam = new Color3();
+  for (const m of [skyMat, oceanMat, fallMat]) {
+    m.setFloat("fogDensity", FOG_DENSITY);
+    m.setFloat("linearOut", detail.graded ? 1 : 0);
+  }
   return {
     setCoasts(on) {
       oceanMat.setFloat("coasts", on ? 1 : 0);
     },
     update(cameraPos, t, world) {
-      ocean.position.x = Math.round(cameraPos.x / cell) * cell;
-      ocean.position.z = Math.round(cameraPos.z / cell) * cell;
-      oceanMat.setFloat("time", t);
-      oceanMat.setVector3("cameraPos", cameraPos);
-      fallMat.setFloat("time", t);
-      fallMat.setVector3("cameraPos", cameraPos);
-      (world.material as ShaderMaterial | null)?.setVector3("cameraPos", cameraPos);
+      ocean.position.x = cameraPos.x;
+      ocean.position.z = cameraPos.z;
+      // Foam is white, tinted by whatever light there is.
+      Color3.LerpToRef(day.cloudLit, Color3.White(), 0.45 * (1 - day.night), foam);
+      const worldMat = world.material as ShaderMaterial | null;
+      for (const m of [skyMat, oceanMat, fallMat, worldMat]) {
+        if (!m) continue;
+        m.setColor3("fogColor", day.horizon);
+        m.setColor3("glowColor", day.glow);
+        m.setVector3("sunDir", day.sunDir);
+        m.setFloat("time", t);
+        m.setVector3("cameraPos", cameraPos);
+        m.setColor3("zenithColor", day.zenith);
+        m.setColor3("sunColor", day.sunColor);
+        m.setColor3("deepColor", day.deep);
+        m.setColor3("shallowColor", day.shallow);
+        m.setColor3("foamColor", foam);
+      }
+      if (worldMat) worldMat.setFloat("linearOut", detail.graded ? 1 : 0);
+      skyMat.setColor3("cloudLit", day.cloudLit);
+      skyMat.setColor3("cloudShade", day.cloudShade);
+      skyMat.setFloat("stars", day.stars);
+      skyMat.setFloat("night", day.night);
+      skyMat.setFloat("cover", day.cover);
+      oceanMat.setFloat("sunPower", 1 - day.night * 0.45);
     },
   };
 }

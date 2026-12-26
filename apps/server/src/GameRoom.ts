@@ -1,28 +1,44 @@
 import { Room, ServerError, type AuthContext, type Client } from "colyseus";
 import {
-  Buttons, COLOSSUS, DOWN_SECONDS, HP_REGEN, HP_REGEN_DELAY, MAX_LEVEL, Mode, PATCH_RATE, PLAYER_MAX_HP, TICK_RATE, UNLOCK_LEVELS,
-  createMoveState, createStepEvents, defaultMantlePathFor, defaultTechniqueFor, levelForXp, pathsForMantle, stepMovement, techniquesForClass,
+  Buttons, CLASSES, CLASS_ARTS, COLOSSUS, DOWN_SECONDS, HP_REGEN, HP_REGEN_DELAY, LEVEL_XP, MANTLES, MAX_LEVEL, Mode, PATCH_RATE, TICK_RATE, UNLOCK_LEVELS,
+  canEmote, createMoveState, createStepEvents, defaultMantlePathFor, defaultTechniqueFor, endsEmote, gearDef, levelForXp, pathsForMantle, startEmote, stepMovement, techniquesForClass,
   type Fx, type PingKind, type PingMessage, type World,
 } from "@worlds-edge/shared";
 import { authConfig, verifySession } from "./auth.ts";
 import { Combat } from "./combat.ts";
-import type { Store, StoredCharacter } from "./db.ts";
+import type { Store, StoredCharacter, StoredGear } from "./db.ts";
 import { Enemies, type Host, type Spawn } from "./enemies.ts";
+import { Outfits } from "./gear.ts";
 import { Parties } from "./parties.ts";
-import { onlineCharacters } from "./presence.ts";
+import { carried, heldPlaces, onlineCharacters } from "./presence.ts";
 import { MoveInput, Player, WorldState } from "./schema.ts";
 
 const AUTOSAVE_MS = 20_000;
 const RECONNECT_SECONDS = 20;
+/** Seconds between one emote and the next. */
+const EMOTE_WAIT = 0.4;
+/** How long someone taking over their held place has to arrive before their party lets go of them. */
+const TAKEOVER_SECONDS = 15;
 
 let store: Store;
 export function useStore(s: Store) { store = s; }
-export function getStore() { return store; }
 
-export interface JoinAuth { accountId: number; character: StoredCharacter }
+export interface JoinAuth { accountId: number; character: StoredCharacter; gear: StoredGear }
 
 /** Server-only facts about a connected player. */
-export interface Meta { characterId: number; lastHurt: number }
+export interface Meta {
+  characterId: number; lastHurt: number;
+  /** When their emote began, and when it is over. */
+  emoteAt: number; emoteUntil: number;
+  /** A test character (see dev:kit), and whether its powers come straight back. */
+  tester: boolean; tireless: boolean;
+  /** Practice hits for a test character: seconds to the next one, or -1 when off. */
+  spar: number;
+}
+/** A tireless test character still waits this long, so each use reads as its own. */
+const TIRELESS_COOLDOWN = 0.5, TIRELESS_CHARGE_SECONDS = 2;
+/** Practice hits: how often, how long the warning ring shows first, and how much they hurt. */
+const SPAR_EVERY = 3, SPAR_WARNING = 0.8, SPAR_DAMAGE = 5;
 
 /**
  * Everything the overworld and the dungeon share: sign-in on join, the input
@@ -35,12 +51,21 @@ export abstract class GameRoom extends Room<{ state: WorldState; input: MoveInpu
   protected meta = new Map<string, Meta>();
   protected enemies!: Enemies;
   protected combat!: Combat;
+  protected outfits = new Outfits({
+    store: () => store,
+    send: (sid, type, payload) => this.clientOf(sid)?.send(type, payload),
+    notify: (sid, text) => this.notify(sid, text),
+    player: (sid) => this.state.players.get(sid),
+    inWorld: () => this.roomName === "world",
+  });
   /** How long a downed player waits before recovering on their own. */
   protected downSeconds = DOWN_SECONDS;
   private pendingFx: Fx[] = [];
   /** When each downed player was last being revived (server seconds). */
   private lastRevived = new Map<string, number>();
   private unsubscribeParty?: () => void;
+  /** Dropped players whose place is being given up, and who to tell once they're gone. */
+  private givingUp = new Map<string, () => void>();
 
   /** Check the session token and that the character belongs to the account. */
   async onAuth(_client: Client, options: { characterId?: unknown }, context: AuthContext): Promise<JoinAuth> {
@@ -48,11 +73,18 @@ export abstract class GameRoom extends Room<{ state: WorldState; input: MoveInpu
     if (!accountId) throw new ServerError(401, "Please sign in again.");
     const characterId = Number(options?.characterId);
     if (!Number.isInteger(characterId)) throw new ServerError(400, "Choose a character.");
-    const character = await store.getCharacter(characterId, accountId);
+    let character = await store.getCharacter(characterId, accountId);
     if (!character) throw new ServerError(404, "Character not found.");
     this.checkJoin(character);
+    // Back after a refresh: take over the place held for the old connection, then read what it saved.
+    const giveUp = heldPlaces.get(characterId);
+    if (giveUp) {
+      await giveUp();
+      character = await store.getCharacter(characterId, accountId);
+      if (!character) throw new ServerError(404, "Character not found.");
+    }
     if (onlineCharacters.has(characterId)) throw new ServerError(409, "That character is already in the world.");
-    return { accountId, character };
+    return { accountId, character, gear: await store.getGear(characterId) };
   }
 
   /** Room-specific join rules (throw a ServerError to refuse). */
@@ -84,6 +116,7 @@ export abstract class GameRoom extends Room<{ state: WorldState; input: MoveInpu
       this.state.players.forEach((player, sid) => {
         for (const input of this.inputs.get(sid)) {
           const wasDown = player.downTime > 0;
+          if (player.emote && endsEmote(input)) player.emote = "";
           stepMovement(player, input, ctx.dt, this.world, ev);
           if (ev.teleportedFrom) {
             const [fx, fy, fz] = ev.teleportedFrom;
@@ -100,7 +133,7 @@ export abstract class GameRoom extends Room<{ state: WorldState; input: MoveInpu
           if (ev.ability1 && !this.combat.ability(sid, player) && !player.mantleAwakened) {
             this.notify(sid, "Your mantle is still dormant. Awaken it at the training-yard shrine (E).");
           }
-          if (ev.ability2 && !this.combat.ability2(sid, player, input.yaw, input.pitch) && !player.mantleAwakened) {
+          if (ev.ability2 && !this.combat.ability2(sid, player) && !player.mantleAwakened) {
             this.notify(sid, "Your mantle is still dormant. Awaken it at the training-yard shrine (E).");
           }
           if (ev.ability3 && !this.combat.explore(sid, player, input.yaw) && !player.mantleAwakened) {
@@ -111,13 +144,44 @@ export abstract class GameRoom extends Room<{ state: WorldState; input: MoveInpu
             if (res === "dormant") this.notify(sid, "Your mantle is still dormant. Awaken it at the training-yard shrine (E).");
             else if (res === "charge") this.notify(sid, `Ultimate needs 100% charge (${Math.floor(player.ultCharge)}%).`);
           }
+          if (ev.ability5 && !this.combat.ability5(sid, player) && !player.mantleAwakened) {
+            this.notify(sid, "Your mantle is still dormant. Awaken it at the training-yard shrine (E).");
+          }
+          this.combat.great(sid, player, ev.greatHeld);
+          if (ev.art && !this.combat.art(sid, player, ev.art) && !player.mantleAwakened && ev.art !== 3) {
+            this.notify(sid, "Your mantle is still dormant. Awaken it at the training-yard shrine (E).");
+          }
           if (ev.interact) this.onInteract(sid, player);
           if ((input.buttons & Buttons.InteractHeld) !== 0) this.revive(sid, player, ctx.dt);
         }
         player.abilityCooldown = Math.max(0, player.abilityCooldown - ctx.dt);
         player.ability2Cooldown = Math.max(0, player.ability2Cooldown - ctx.dt);
         player.exploreCooldown = Math.max(0, player.exploreCooldown - ctx.dt);
+        player.ability5Cooldown = Math.max(0, player.ability5Cooldown - ctx.dt);
+        player.greatCooldown = Math.max(0, player.greatCooldown - ctx.dt);
+        player.art1Cooldown = Math.max(0, player.art1Cooldown - ctx.dt);
+        player.art2Cooldown = Math.max(0, player.art2Cooldown - ctx.dt);
+        player.art3Cooldown = Math.max(0, player.art3Cooldown - ctx.dt);
         const meta = this.meta.get(sid);
+        if (player.emote && (!canEmote(player) || this.now() > (meta?.emoteUntil ?? 0))) player.emote = "";
+        if (meta?.tireless && authConfig.devLogin) {
+          player.abilityCooldown = Math.min(player.abilityCooldown, TIRELESS_COOLDOWN);
+          player.ability2Cooldown = Math.min(player.ability2Cooldown, TIRELESS_COOLDOWN);
+          player.exploreCooldown = Math.min(player.exploreCooldown, TIRELESS_COOLDOWN);
+          player.ability5Cooldown = Math.min(player.ability5Cooldown, TIRELESS_COOLDOWN);
+          player.greatCooldown = Math.min(player.greatCooldown, TIRELESS_COOLDOWN);
+          player.art1Cooldown = Math.min(player.art1Cooldown, TIRELESS_COOLDOWN);
+          player.art2Cooldown = Math.min(player.art2Cooldown, TIRELESS_COOLDOWN);
+          player.art3Cooldown = Math.min(player.art3Cooldown, TIRELESS_COOLDOWN);
+          player.classCooldown = Math.min(player.classCooldown, TIRELESS_COOLDOWN);
+          if (player.mantleAwakened) player.ultCharge = Math.min(100, player.ultCharge + (100 * ctx.dt) / TIRELESS_CHARGE_SECONDS);
+        }
+        if (meta && meta.spar >= 0 && authConfig.devLogin && player.downTime === 0) {
+          const before = meta.spar;
+          meta.spar -= ctx.dt;
+          if (before >= SPAR_WARNING && meta.spar < SPAR_WARNING) this.fx({ t: "ring", x: player.x, y: player.y, z: player.z, r: 2.5, kind: "telegraph" });
+          if (meta.spar < 0) { meta.spar = SPAR_EVERY; this.damagePlayer(sid, SPAR_DAMAGE, 0, 0, 0); }
+        }
         if (meta && player.downTime === 0 && player.hp < player.maxHp && this.now() - meta.lastHurt > HP_REGEN_DELAY) {
           player.hp = Math.min(player.maxHp, player.hp + HP_REGEN * ctx.dt);
         }
@@ -130,6 +194,7 @@ export abstract class GameRoom extends Room<{ state: WorldState; input: MoveInpu
       });
       this.tick(ctx.dt);
       this.enemies.update(ctx.dt);
+      this.combat.settle();
       if (this.pendingFx.length) {
         this.broadcast("fx", this.pendingFx);
         this.pendingFx = [];
@@ -138,6 +203,13 @@ export abstract class GameRoom extends Room<{ state: WorldState; input: MoveInpu
 
     this.clock.setInterval(() => { void this.saveAll(); }, AUTOSAVE_MS);
     this.registerPartyMessages();
+    this.registerGearMessages();
+    this.onMessage("emote", (client, msg: { id?: unknown }) => {
+      const p = this.state.players.get(client.sessionId), meta = this.meta.get(client.sessionId), now = this.now();
+      if (!p || !meta || now - meta.emoteAt < EMOTE_WAIT) return;
+      const lasts = startEmote(p, msg?.id);
+      if (lasts !== null) { meta.emoteAt = now; meta.emoteUntil = now + lasts; }
+    });
     this.registerDevMessages();
   }
 
@@ -152,16 +224,31 @@ export abstract class GameRoom extends Room<{ state: WorldState; input: MoveInpu
     if (!p || !meta || p.downTime > 0) return;
     if (this.combat.interceptDamage(sid, p)) return;
     meta.lastHurt = this.now();
+    p.emote = "";
+    amount = Math.max(1, Math.round(this.combat.soften(sid, p, amount * this.gear(sid).taken)));
     p.hp = Math.max(0, p.hp - amount);
     p.vx += knockX * power; p.vz += knockZ * power; p.vy = Math.max(p.vy, 5);
     if (p.mode === Mode.Ground) p.mode = Mode.Air;
     this.fx({ t: "hurt", id: sid, n: amount });
-    if (p.hp === 0) {
+    if (p.hp === 0 && !this.combat.standFast(sid, p)) {
       p.downTime = this.downSeconds;
       p.vx = 0; p.vz = 0;
       this.fx({ t: "down", id: sid });
       this.notify(sid, `You're down. A teammate can revive you (hold E), or you'll recover in ${this.downSeconds} seconds.`);
     }
+  }
+
+  gear(sid: string) { return this.outfits.stats(sid); }
+
+  slain(sid: string, kind: string, x: number, y: number, z: number) {
+    const p = this.state.players.get(sid);
+    if (p) this.combat.onSlain(sid, p);
+    this.outfits.kill(sid, kind, { x, y, z });
+  }
+
+  guardBroken(sid: string) {
+    const p = this.state.players.get(sid);
+    if (p) this.combat.onGuardBroken(sid, p);
   }
 
   awardXp(sid: string, amount: number) {
@@ -181,8 +268,12 @@ export abstract class GameRoom extends Room<{ state: WorldState; input: MoveInpu
       const unlocks: string[] = [];
       if (before < UNLOCK_LEVELS.boostDive && p.level >= UNLOCK_LEVELS.boostDive) unlocks.push("Boost & Dive (Shift)");
       if (before < UNLOCK_LEVELS.technique && p.level >= UNLOCK_LEVELS.technique) unlocks.push("Signature Techniques (K)");
+      if (before < UNLOCK_LEVELS.thirdSkill && p.level >= UNLOCK_LEVELS.thirdSkill) unlocks.push("Third Mantle Skill (F)");
       if (before < UNLOCK_LEVELS.secondSkill && p.level >= UNLOCK_LEVELS.secondSkill) unlocks.push("Second Mantle Skill (2)");
+      if (before < UNLOCK_LEVELS.classArt && p.level >= UNLOCK_LEVELS.classArt) unlocks.push(`${CLASS_ARTS[p.classId]?.name ?? "Class Art"} (B)`);
       if (before < UNLOCK_LEVELS.upgradePath && p.level >= UNLOCK_LEVELS.upgradePath) unlocks.push("Mantle Upgrade Paths (K) & Drowned Colossus gate");
+      if (before < UNLOCK_LEVELS.great && p.level >= UNLOCK_LEVELS.great) unlocks.push("Great Power (hold R)");
+      if (before < UNLOCK_LEVELS.arts && p.level >= UNLOCK_LEVELS.arts) unlocks.push("Forbidden Arts (Z, X)");
       this.notify(sid, unlocks.length
         ? `Level ${p.level}${p.level >= MAX_LEVEL ? " (max)" : ""}! Unlocked: ${unlocks.join(", ")}.`
         : `Level ${p.level}!`);
@@ -216,7 +307,7 @@ export abstract class GameRoom extends Room<{ state: WorldState; input: MoveInpu
     const t = target as { sid: string; p: Player } | null;
     if (!t) return;
     this.lastRevived.set(t.sid, this.now());
-    t.p.reviveProgress = Math.min(1, t.p.reviveProgress + dt / COLOSSUS.reviveSeconds);
+    t.p.reviveProgress = Math.min(1, t.p.reviveProgress + (dt / COLOSSUS.reviveSeconds) * (this.gear(sid).charm === "revivers-knot" ? 1.8 : 1));
     if (t.p.reviveProgress >= 1) {
       t.p.downTime = 0;
       t.p.reviveProgress = 0;
@@ -365,6 +456,20 @@ export abstract class GameRoom extends Room<{ state: WorldState; input: MoveInpu
     }
   }
 
+  private registerGearMessages() {
+    this.onMessage("gear:get", (client) => this.outfits.show(client.sessionId));
+    this.onMessage("gear:equip", (client, msg: { slot?: unknown; id?: unknown }) => this.outfits.equip(client.sessionId, msg?.slot, msg?.id));
+    this.onMessage("gear:temper", (client, msg: { id?: unknown }) => this.outfits.temper(client.sessionId, msg?.id));
+    this.onMessage("gear:buy", (client, msg: { id?: unknown }) => this.outfits.buy(client.sessionId, msg?.id));
+    // Test accounts only: currency, or an item at a given quality and level.
+    this.onMessage("dev:loot", (client, msg: { marks?: number; tokens?: number; id?: string; quality?: number; level?: number }) => {
+      if (!authConfig.devLogin) return;
+      const n = (v: unknown, min: number, max: number) => Math.max(min, Math.min(max, Math.floor(Number(v)) || 0));
+      const item = typeof msg?.id === "string" && gearDef(msg.id) ? { id: msg.id, quality: n(msg.quality, 1, 4), level: n(msg.level, 1, 6) } : null;
+      this.outfits.grant(client.sessionId, n(msg?.marks, 0, 9999), n(msg?.tokens, 0, 99), item);
+    });
+  }
+
   private registerDevMessages() {
     // Test accounts only: jump to a spot, or gain XP (for playtests and automated checks).
     this.onMessage("dev:teleport", (client, msg: { x: number; y: number; z: number }) => {
@@ -377,6 +482,39 @@ export abstract class GameRoom extends Room<{ state: WorldState; input: MoveInpu
       if (!authConfig.devLogin) return;
       const p = this.state.players.get(client.sessionId);
       if (p && Number.isFinite(msg?.amount)) this.awardXp(client.sessionId, Math.max(0, Math.min(5000, msg.amount)));
+    });
+    this.onMessage("dev:charge", (client) => {
+      const p = this.state.players.get(client.sessionId);
+      if (authConfig.devLogin && p) p.ultCharge = 100;
+    });
+    // Turn a character into a test character (unlock), then switch its class, mantle, technique and path at will.
+    this.onMessage("dev:kit", (client, msg: { unlock?: boolean; classId?: string; mantle?: string; technique?: string; mantlePath?: string; tireless?: boolean; spar?: boolean }) => {
+      const sid = client.sessionId, p = this.state.players.get(sid), meta = this.meta.get(sid);
+      if (!authConfig.devLogin || !p || !meta || !msg) return;
+      if (msg.unlock === true) {
+        meta.tester = meta.tireless = true;
+        p.mantleAwakened = 1;
+        p.xp = Math.max(p.xp, LEVEL_XP[MAX_LEVEL - 1]);
+        p.level = levelForXp(p.xp);
+      }
+      if (!meta.tester) return;
+      if (typeof msg.tireless === "boolean") meta.tireless = msg.tireless;
+      if (typeof msg.spar === "boolean") meta.spar = msg.spar ? SPAR_EVERY : -1;
+      const classId = CLASSES.find((c) => c.id === msg.classId)?.id ?? p.classId, mantle = MANTLES.find((m) => m.id === msg.mantle)?.id ?? p.mantle;
+      if (msg.unlock === true || classId !== p.classId || mantle !== p.mantle) {
+        this.combat.forget(sid); // nothing half-finished carries over
+        p.guarding = p.classCharge = p.classCooldown = p.giant = 0;
+        if (classId !== p.classId) p.technique = defaultTechniqueFor(classId);
+        if (mantle !== p.mantle) p.mantlePath = defaultMantlePathFor(mantle);
+        p.classId = classId;
+        p.mantle = mantle;
+        this.outfits.outfit(sid, classId);
+      }
+      if (techniquesForClass(classId).some((t) => t.id === msg.technique)) p.technique = msg.technique!;
+      if (pathsForMantle(mantle).some((m) => m.id === msg.mantlePath)) p.mantlePath = msg.mantlePath!;
+      void store.saveTester(meta.characterId, p.classId, p.mantle).catch((err) => console.error("Could not save the test character:", err));
+      void this.save(sid);
+      Parties.updateLevel(meta.characterId, p.level);
     });
     this.onMessage("dev:down", (client) => {
       if (authConfig.devLogin) this.damagePlayer(client.sessionId, 9999, 0, 0, 0);
@@ -425,9 +563,11 @@ export abstract class GameRoom extends Room<{ state: WorldState; input: MoveInpu
   // --- Joining, leaving, saving -------------------------------------------------------
 
   onJoin(client: Client) {
-    const { character } = client.auth as JoinAuth;
+    const { character, gear } = client.auth as JoinAuth;
+    // Two sign-ins at the same moment both pass the check in onAuth; only the first gets in.
+    if (onlineCharacters.has(character.id)) throw new ServerError(409, "That character is already in the world.");
     onlineCharacters.add(character.id);
-    this.meta.set(client.sessionId, { characterId: character.id, lastHurt: -100 });
+    this.meta.set(client.sessionId, { characterId: character.id, lastHurt: -100, emoteAt: -100, emoteUntil: 0, tester: character.tester, tireless: character.tester, spar: -1 });
 
     const player = new Player();
     const spawn = this.spawnPoint(character);
@@ -439,8 +579,6 @@ export abstract class GameRoom extends Room<{ state: WorldState; input: MoveInpu
     player.skin = character.appearance.skin;
     player.hair = character.appearance.hair;
     player.outfit = character.appearance.outfit;
-    player.maxHp = PLAYER_MAX_HP;
-    player.hp = PLAYER_MAX_HP;
     player.xp = character.xp;
     player.level = levelForXp(character.xp);
     player.mantleAwakened = character.mantleAwakened ? 1 : 0;
@@ -453,12 +591,26 @@ export abstract class GameRoom extends Room<{ state: WorldState; input: MoveInpu
     player.abilityCooldown = 0;
     player.ability2Cooldown = 0;
     player.exploreCooldown = 0;
+    player.ability5Cooldown = 0;
+    player.greatCooldown = 0;
+    player.art1Cooldown = 0;
+    player.art2Cooldown = 0;
+    player.art3Cooldown = 0;
     player.ultCharge = 0;
     player.giant = 0;
     // Schema fields start undefined: give every server-owned number a real value.
     player.reviveProgress = 0;
+    player.emote = "";
+    player.emoteCount = 0;
     player.away = 0;
     player.party = Parties.partyId(character.id);
+    this.outfits.join(client.sessionId, player, character.id, gear); // sets health from armour
+    const before = carried.get(character.id);
+    if (before) {
+      carried.delete(character.id);
+      Object.assign(player, before, { hp: Math.min(before.hp, player.maxHp) });
+      this.meta.get(client.sessionId)!.lastHurt = this.now();
+    }
     this.state.players.set(client.sessionId, player);
     Parties.arrive(character.id, character.name, { roomId: this.roomId, sessionId: client.sessionId, roomName: this.roomName, level: player.level });
     this.refreshParty([character.id]);
@@ -467,29 +619,51 @@ export abstract class GameRoom extends Room<{ state: WorldState; input: MoveInpu
 
   /** Connection lost without leaving: hold their place briefly so they can reconnect. */
   async onDrop(client: Client) {
-    const player = this.state.players.get(client.sessionId);
-    if (player) player.away = 1;
-    await this.save(client.sessionId);
-    this.allowReconnection(client, RECONNECT_SECONDS);
+    const sid = client.sessionId, player = this.state.players.get(sid), meta = this.meta.get(sid);
+    if (!player || !meta) return; // never got in
+    player.away = 1;
+    const place = this.allowReconnection(client, RECONNECT_SECONDS);
+    place.catch(() => { }); // running out is normal; onLeave follows
+    let gone: Promise<void> | undefined;
+    heldPlaces.set(meta.characterId, () => gone ??= new Promise((done) => {
+      this.givingUp.set(sid, done);
+      if ("reject" in place) place.reject(false); // otherwise they never finished joining, and onLeave is already on its way
+    }));
+    await this.save(sid);
   }
 
   onReconnect(client: Client) {
     const player = this.state.players.get(client.sessionId);
     if (player) player.away = 0;
+    const meta = this.meta.get(client.sessionId);
+    if (meta) heldPlaces.delete(meta.characterId);
     console.log(`[${this.roomName} ${this.roomId}] ${player?.name ?? client.sessionId} reconnected`);
   }
 
   async onLeave(client: Client) {
+    const done = this.givingUp.get(client.sessionId);
+    this.givingUp.delete(client.sessionId);
     await this.save(client.sessionId);
+    await this.outfits.leave(client.sessionId);
     const player = this.state.players.get(client.sessionId);
     this.state.players.delete(client.sessionId);
     const meta = this.meta.get(client.sessionId);
     this.meta.delete(client.sessionId);
     this.combat.forget(client.sessionId);
     if (meta) {
-      onlineCharacters.delete(meta.characterId);
-      Parties.depart(meta.characterId);
+      const id = meta.characterId;
+      if (done && player) {
+        const { hp, downTime, ultCharge, abilityCooldown, ability2Cooldown, exploreCooldown, ability5Cooldown, greatCooldown, art1Cooldown, art2Cooldown, art3Cooldown, classCooldown } = player;
+        carried.set(id, { hp, downTime, ultCharge, abilityCooldown, ability2Cooldown, exploreCooldown, ability5Cooldown, greatCooldown, art1Cooldown, art2Cooldown, art3Cooldown, classCooldown });
+        // Coming straight back, so they keep their party, unless they never arrive.
+        Parties.markTransfer([id]);
+        setTimeout(() => { Parties.giveUpOn(id); if (!onlineCharacters.has(id)) carried.delete(id); }, TAKEOVER_SECONDS * 1000);
+      }
+      heldPlaces.delete(id);
+      onlineCharacters.delete(id);
+      Parties.depart(id);
     }
+    done?.();
     console.log(`[${this.roomName} ${this.roomId}] ${player?.name ?? client.sessionId} left`);
   }
 

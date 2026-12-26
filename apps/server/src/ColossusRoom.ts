@@ -5,7 +5,7 @@ import {
 } from "@worlds-edge/shared";
 import type { StoredCharacter } from "./db.ts";
 import type { Enemy, Player } from "./schema.ts";
-import { GameRoom, getStore } from "./GameRoom.ts";
+import { GameRoom } from "./GameRoom.ts";
 import { Parties } from "./parties.ts";
 import type { HitOptions, HitResult } from "./enemies.ts";
 
@@ -26,7 +26,9 @@ const r1 = (n: number) => Math.round(n * 10) / 10;
  * reward are recorded together, once per character per run.
  */
 export class ColossusRoom extends GameRoom {
-  maxClients = 4;
+  // More seats than a party: someone signing back in needs one while their old place is being given up.
+  // Only the party can enter (checkJoin).
+  maxClients = 8;
   readonly world = ARENA;
   protected downSeconds = COLOSSUS.downSeconds;
   private allowed: number[] = [];
@@ -187,7 +189,8 @@ export class ColossusRoom extends GameRoom {
     const s = COLOSSUS.slam;
     if (boss.slamT < 0) {
       this.slamCooldown -= dt;
-      if (this.slamCooldown > 0) return;
+      // One blow at a time, so each can be read and answered.
+      if (this.slamCooldown > 0 || boss.sweepT >= 0) return;
       this.slamCooldown = every;
       let best = ANCHOR_PLATFORMS[Math.floor(Math.random() * 3)], bestCount = 0;
       for (const plat of ANCHOR_PLATFORMS) {
@@ -216,7 +219,7 @@ export class ColossusRoom extends GameRoom {
     const s = COLOSSUS.sweep;
     if (boss.sweepT < 0) {
       this.sweepCooldown -= dt;
-      if (this.sweepCooldown > 0) return;
+      if (this.sweepCooldown > 0 || boss.slamT >= 0) return;
       this.sweepCooldown = 13;
       boss.sweepT = s.telegraph;
       this.fx({ t: "ring", x: 0, y: 8, z: 0, r: s.radius, kind: "telegraph" });
@@ -278,14 +281,14 @@ export class ColossusRoom extends GameRoom {
   }
 
   /** The heart: immune until phase 3, armoured until the plate breaks, then exposed. */
-  private hitHeart(id: string, e: Enemy, _attacker: string, health: number, guard: number, opts: HitOptions): HitResult | null {
+  private hitHeart(id: string, e: Enemy, attacker: string, health: number, guard: number, opts: HitOptions): HitResult | null {
     if (e.kind !== "heart") return null;
     const boss = this.state.boss;
     const res: HitResult = { dealt: 0, killed: false, blocked: false, weak: false };
     const at = { x: r1(e.x), y: r1(e.y + ENEMY_SIZE.heart.height), z: r1(e.z) };
     if (boss.phase < BossPhase.Heart || boss.phase === BossPhase.Cleared) {
       res.blocked = true;
-      this.fx({ t: "hit", ...at, n: 0, blocked: 1 });
+      this.fx({ t: "hit", ...at, n: 0, by: attacker, blocked: 1 });
       return res;
     }
     let broke = false;
@@ -296,7 +299,7 @@ export class ColossusRoom extends GameRoom {
       if (boss.armour === 0) {
         boss.exposed = COLOSSUS.exposedSeconds;
         boss.objective = "The heart is exposed — strike it now!";
-        broke = true;
+        broke = res.broke = true;
         this.notifyAll("The chest plate breaks! Strike the heart!");
       }
     } else if (boss.phase === BossPhase.Heart) {
@@ -305,7 +308,7 @@ export class ColossusRoom extends GameRoom {
     }
     res.dealt = Math.round(health);
     boss.hp = Math.max(0, boss.hp - health);
-    this.fx({ t: "hit", ...at, n: res.dealt, ...(res.weak ? { weak: 1 as const } : {}), ...(res.blocked ? { blocked: 1 as const } : {}), ...(broke ? { broke: 1 as const } : {}) });
+    this.fx({ t: "hit", ...at, n: res.dealt, by: attacker, ...(opts.heavy ? { heavy: 1 as const } : {}), ...(res.weak ? { weak: 1 as const } : {}), ...(res.blocked ? { blocked: 1 as const } : {}), ...(broke ? { broke: 1 as const } : {}) });
     void id;
 
     if (boss.phase === BossPhase.Heart && boss.hp <= boss.maxHp * COLOSSUS.flightPhaseAt) this.startPhase(BossPhase.Flight);
@@ -360,10 +363,10 @@ export class ColossusRoom extends GameRoom {
     this.startPhase(BossPhase.Cleared);
     const time = `${Math.floor(boss.elapsed / 60)}:${String(Math.floor(boss.elapsed % 60)).padStart(2, "0")}`;
     this.fx({ t: "kill", x: 0, y: 20, z: 4, xp: COLOSSUS.clearXp });
-    const store = getStore();
-    await Promise.all([...this.meta.entries()].map(async ([sid, m]) => {
+    // XP, tokens and the item are recorded with the clear itself, once per run.
+    await Promise.all([...this.meta.keys()].map(async (sid) => {
       const p = this.state.players.get(sid);
-      const xp = await store.grantClear(this.roomId, m.characterId, COLOSSUS.clearXp);
+      const xp = await this.outfits.clear(sid, this.roomId, COLOSSUS.clearXp, { x: p?.x ?? 0, y: (p?.y ?? 0) + 6, z: p?.z ?? 0 });
       if (p && xp !== null) {
         this.setXp(sid, p, xp);
         p.level = levelForXp(p.xp);

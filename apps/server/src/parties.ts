@@ -76,6 +76,13 @@ export const Parties = {
     this.leave(characterId);
   },
 
+  /** Someone expected in another room never got there: they've left after all. */
+  giveUpOn(characterId: number) {
+    if (where.has(characterId) || !transfers.delete(characterId)) return;
+    invites.delete(characterId);
+    this.leave(characterId);
+  },
+
   markTransfer(characterIds: number[]) { for (const id of characterIds) transfers.add(id); },
   setDungeon(characterIds: number[], roomId: string | null) {
     for (const id of characterIds) {

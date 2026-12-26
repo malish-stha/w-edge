@@ -21,126 +21,93 @@
       <span id="status">Connecting…</span>
     </div>
     <div id="party-frames"></div>
+
+    <div id="compass">
+      <div id="compass-strip"></div>
+      <span id="compass-text"></span>
+    </div>
     <div id="boss" hidden>
       <div class="boss-name">The Drowned Colossus</div>
-      <div class="bar boss-hp">
-        <div id="boss-hp"></div>
-        <span id="quest" class="quest-line" hidden></span>
-      </div>
-      <div class="bar boss-armour">
-        <div id="boss-armour"></div>
-      </div>
+      <div class="bar boss-hp"><i id="boss-hp-trail"></i><div id="boss-hp"></div></div>
+      <div class="bar boss-armour"><div id="boss-armour"></div></div>
       <div id="boss-objective"></div>
     </div>
-    <div id="debug" hidden></div>
-    <div id="compass"></div>
     <div id="notices" aria-live="polite"></div>
-    <div id="crosshair" aria-hidden="true"></div>
-    <div id="lock-reticle" hidden aria-hidden="true"></div>
-    <div id="prompt" hidden></div>
-    <div id="downed" hidden>Down — recovering at your last safe spot…</div>
-    <div id="vignette" aria-hidden="true"></div>
-    <div class="vitals">
-      <div class="vital-row"><span>HP</span>
-        <div class="bar hp">
-          <div id="hp-fill"></div>
-        </div><span id="hp-text">100</span>
-      </div>
-      <div class="vital-row"><span id="level">Lv 1</span>
-        <div class="bar xp">
-          <div id="xp-fill"></div>
-        </div><span id="xp-text">0 XP</span>
-      </div>
-    </div>
-      <div id="hotbar" class="hotbar">
-        <div id="class-skill" class="ability class-skill">
-          <kbd id="class-key">RMB</kbd>
-          <span id="class-name">Class skill</span>
-          <span id="class-state">Ready</span>
-          <span id="tech-label" class="tech-sub">[K] Build</span>
-          <div id="class-cd"></div>
-        </div>
-        <div id="ability" class="ability locked">
-          <kbd>1</kbd>
-          <span id="ability-name">Mantle 1</span>
-          <span id="ability-state">Dormant</span>
-          <div id="ability-cd"></div>
-        </div>
-        <div id="ability2" class="ability locked">
-          <kbd>2</kbd>
-          <span id="ability2-name">Mantle 2</span>
-          <span id="ability2-state">Dormant</span>
-          <div id="ability2-cd"></div>
-        </div>
-        <div id="ability3" class="ability locked">
-          <kbd>3</kbd>
-          <span id="ability3-name">Explore</span>
-          <span id="ability3-state">Dormant</span>
-          <div id="ability3-cd"></div>
-        </div>
-        <div id="ability4" class="ability locked ult">
-          <kbd>4</kbd>
-          <span id="ability4-name">Ultimate</span>
-          <span id="ability4-state">0%</span>
-          <div id="ability4-cd"></div>
-        </div>
-      </div>
-      <div class="flight-panel">
-        <div class="flight-row">
-          <span id="mode">Walking</span>
-          <span id="speed">0 m/s</span>
-          <span id="altitude">0 m</span>
-        </div>
-        <div class="stamina" aria-label="Stamina">
-          <div id="stamina-fill"></div>
-        </div>
-      </div>
-      <div id="help" class="help">
-        <strong>Controls</strong>
-        <dl>
-          <dt>WASD + mouse</dt>
-          <dd>Move and look</dd>
-          <dt>Space</dt>
-          <dd>Jump · Space again in midair to fly · hold to climb</dd>
-          <dt>Ctrl or C</dt>
-          <dd>Descend · land</dd>
-          <dt>Shift</dt>
-          <dd>Run · boost · look down to dive · double-tap to teleport</dd>
-          <dt>Q</dt>
-          <dd>Dodge</dd>
-          <dt>Left mouse</dt>
-          <dd>Attack (hold to combo)</dd>
-          <dt>Right mouse</dt>
-          <dd>Class mechanic · guard / parry / plant arrow</dd>
-          <dt>Tab · V</dt>
-          <dd>Soft lock-on (cycle / release)</dd>
-          <dt>Middle mouse · G</dt>
-          <dd>Ping · hold to set rally (leader)</dd>
-          <dt>1–4 · K</dt>
-          <dd>Mantle skills, explore &amp; ultimate · Build &amp; paths</dd>
-          <dt>E</dt>
-          <dd>Interact · hold to revive</dd>
-          <dt>P</dt>
-          <dd>Party</dd>
-          <dt>Y · N</dt>
-          <dd>Accept · decline</dd>
-          <dt>Wheel</dt>
-          <dd>Camera distance</dd>
-          <dt>Esc</dt>
-          <dd>Menu</dd>
-          <dt>H · F3</dt>
-          <dd>Hide help · stats</dd>
-        </dl>
-      </div>
-    </div>
+    <div id="cut-in" aria-hidden="true"></div>
+    <div id="title-card" aria-live="polite"></div>
+    <div id="finds" aria-live="polite"></div>
 
-    <div id="menu" class="screen" hidden>
+    <div id="objective" hidden>
+      <strong id="objective-title"></strong>
+      <span id="objective-text"></span>
+      <small id="objective-tip"></small>
+    </div>
+    <div id="debug" hidden></div>
+
+    <div id="crosshair" aria-hidden="true"></div>
+    <div id="hit-marker" aria-hidden="true"><svg width="26" height="26" viewBox="0 0 26 26"><path d="M4 4l5 5M22 4l-5 5M4 22l5-5M22 22l-5-5"/><path d="M4 4l5 5M22 4l-5 5M4 22l5-5M22 22l-5-5"/></svg></div>
+    <div id="lock-reticle" hidden aria-hidden="true"></div>
+    <div id="waypoint" hidden aria-hidden="true"><i></i><span></span></div>
+    <div id="prompt" hidden></div>
+    <div id="downed" hidden>You are down. Recovering at your last safe spot…</div>
+    <div id="vignette" aria-hidden="true"></div>
+    <div id="low-health" aria-hidden="true"></div>
+
+    <div class="vitals">
+      <div class="level-badge"><span id="level">1</span></div>
+      <div class="vital-bars">
+        <div class="bar hp"><i id="hp-trail"></i><div id="hp-fill"></div><span id="hp-text">100</span></div>
+        <div class="bar stamina" aria-label="Stamina"><div id="stamina-fill"></div></div>
+        <div class="bar xp"><div id="xp-fill"></div></div>
+        <div class="vital-notes"><span id="mode">Walking</span><span id="xp-text">0 XP</span></div>
+      </div>
+    </div>
+    <div id="flight" class="flight-panel">
+      <span id="speed">0</span><small>m/s</small>
+      <span id="altitude">0</span><small>m high</small>
+    </div>
+    <div id="hotbar" class="hotbar"></div>
+    <div id="emotes" hidden></div>
+
+    <div id="help" class="help" hidden>
+      <strong>Controls</strong>
+      <dl>
+        <dt>W A S D</dt><dd>Move</dd>
+        <dt>Space</dt><dd>Jump, again in the air to fly, hold to climb</dd>
+        <dt>Ctrl or C</dt><dd>Descend and land</dd>
+        <dt>Shift</dt><dd>Run, boost, look down to dive. Double-tap to blink</dd>
+        <dt>Q</dt><dd>Dodge</dd>
+        <dt>Left mouse</dt><dd>Attack, hold for the combo</dd>
+        <dt>Right mouse</dt><dd>Class skill: guard, parry or plant an arrow</dd>
+        <dt>1, 2, 3, F</dt><dd>Mantle skills</dd>
+        <dt>R</dt><dd>Great power: hold to gather, let go to throw</dd>
+        <dt>Z, X</dt><dd>Forbidden arts, from level 5</dd>
+        <dt>B</dt><dd>Your weapon's own art, from level 4</dd>
+        <dt>4</dt><dd>Ultimate, once charged</dd>
+        <dt>K</dt><dd>Techniques and paths</dd>
+        <dt>I</dt><dd>Gear</dd>
+        <dt>Tab, V</dt><dd>Lock on, release</dd>
+        <dt>E</dt><dd>Interact, hold to revive</dd>
+        <dt>Middle, G</dt><dd>Ping, hold to rally</dd>
+        <dt>J</dt><dd>Emotes: hold, lean the mouse, let go</dd>
+        <dt>P</dt><dd>Party</dd>
+        <dt>Wheel</dt><dd>Camera distance</dd>
+        <dt>H, F3, Esc</dt><dd>Controls, stats, menu</dd>
+      </dl>
+    </div>
+    <div id="help-hint">H for controls</div>
+  </div>
+
+    <div id="menu" class="screen pause" hidden>
       <div class="card">
-        <h2>Menu</h2>
+        <h2>Paused</h2>
         <div class="stack">
           <button id="menu-resume" class="primary">Resume</button>
-          <button id="menu-tech" class="secondary">Signature technique (K)</button>
+          <button id="menu-gear" class="secondary">Gear</button>
+          <button id="menu-tech" class="secondary">Techniques and paths</button>
+          <button id="menu-test" class="secondary" hidden>Test powers</button>
           <button id="menu-party" class="secondary">Party</button>
+          <button id="menu-settings" class="secondary">Settings</button>
           <button id="menu-dungeon" class="secondary" hidden>Leave the dungeon</button>
           <button id="menu-characters" class="secondary">Change character</button>
           <button id="menu-signout" class="secondary">Sign out</button>
@@ -185,9 +152,33 @@
       </div>
     </div>
 
+    <div id="gear-panel" class="screen" role="dialog" aria-labelledby="gear-title" hidden>
+      <div class="card">
+        <header><h2 id="gear-title">Gear</h2><div id="gear-purse"></div></header>
+        <div id="gear-body"></div>
+        <div class="actions">
+          <button id="gear-close" class="secondary">Close</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="test-panel" class="screen" role="dialog" aria-labelledby="test-title" hidden>
+      <div class="card">
+        <h2 id="test-title">Test powers</h2>
+        <div id="test-body"></div>
+        <div class="actions">
+          <button id="test-close" class="primary">Close</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="settings-panel" class="screen" hidden>
+      <div class="card" id="settings-card"></div>
+    </div>
+
     <div id="fade" aria-hidden="true"></div>
 
-    <div id="screen" class="screen">
+    <div id="screen" class="screen title">
       <div class="card">
         <h1>World's Edge</h1>
         <p class="muted">Loading…</p>

@@ -4,8 +4,8 @@
  * techniques, and mantle skills.
  */
 import {
-  ATTACKS, ENEMY_SIZE, HORIZON_BREAK, MANTLE_EXPLORE, MANTLE_SKILLS, MANTLE_SKILLS_2, Mode, SEA_LEVEL, UNLOCK_LEVELS,
-  raycast, type StepEvents,
+  ART, ATTACKS, CLASS_ARTS, CUTTER, CYCLONE, ECHOES, GATES, LEVIATHAN, VOLLEY, ENEMY_SIZE, FINISHER_WINDUP, GRASP, GREAT, GREAT_FLIGHT, GREAT_LINGER, HORIZON_BREAK, KING, MANTLE_ARTS, MANTLE_EXPLORE, MANTLE_GREATS, MANTLE_SKILLS,
+  MANTLE_SKILLS_2, MANTLE_SKILLS_3, Mode, SEA_LEVEL, SEVER, SUNFALL, TWIN, UNLOCK_LEVELS, WINDUP, boulderFlight, greatPower, greatRadius, groundHeightAt, raycast, type ArtKind, type SkillFxKind, type StepEvents,
 } from "@worlds-edge/shared";
 
 const activeTech = (p: Player) => (p.level >= UNLOCK_LEVELS.technique ? p.technique : "");
@@ -16,11 +16,17 @@ import type { Player } from "./schema.ts";
 
 const r1 = (n: number) => Math.round(n * 10) / 10;
 
-interface PlantedArrow { x: number; y: number; z: number; at: number }
+interface PlantedArrow { x: number; y: number; z: number; at: number; /** Already used once (Lodestar Fletching). */ spent?: boolean }
 
 interface SaberState { parryUntil: number }
 
 interface VanguardState { wasHeld: boolean; plantedUntil: number }
+
+/** A power move on its way down. `lost` runs instead of `land` if its owner falls first. */
+interface Blow { sid: string; p: Player; at: number; land: (yaw: number, pitch: number) => void; lost?: () => void }
+
+/** A power that stays in the world for a while: it acts every `every` seconds, then ends. */
+interface Zone { sid: string; next: number; every: number; until: number; tick: (now: number) => void; end?: () => void }
 
 export class Combat {
   /** Per player, per enemy: when they may be pierced again. */
@@ -41,13 +47,109 @@ export class Combat {
     this.vanguard.delete(sid);
     this.tempestUntil.delete(sid);
     this.giantUntil.delete(sid);
+    this.charmReady.delete(sid);
+    this.stored.delete(sid);
+    this.lingerUntil.delete(sid);
+    this.aim.delete(sid);
+    this.blows = this.blows.filter((b) => b.sid !== sid);
+    this.zones = this.zones.filter((z) => z.sid !== sid);
+    this.gathering.delete(sid);
+    this.arts.delete(sid);
   }
 
-  /** Advance per-step class timers & cooldowns. */
+  // --- Power moves land when their swing does ---------------------------------------
+
+  private blows: Blow[] = [];
+  /** Where each player was last looking, for blows that land between inputs. */
+  private aim = new Map<string, { yaw: number; pitch: number }>();
+
+  /** Tell everyone the move has begun, and land it after its wind-up. */
+  private windUp(sid: string, p: Player, skill: SkillFxKind, land: Blow["land"], lost?: Blow["lost"]) {
+    const s = WINDUP[skill] ?? 0;
+    this.host.fx({ t: "windup", id: sid, skill, s });
+    this.blows.push({ sid, p, at: this.host.now() + s, land, lost });
+  }
+
+  private landBlows() {
+    const now = this.host.now();
+    if (!this.blows.length) return;
+    const due = this.blows.filter((b) => b.p.downTime > 0 || b.at <= now + 1e-6);
+    this.blows = this.blows.filter((b) => !due.includes(b));
+    for (const b of due) {
+      if (b.p.downTime > 0) { b.lost?.(); continue; }
+      const aim = this.aim.get(b.sid) ?? { yaw: b.p.facing, pitch: 0 };
+      b.land(aim.yaw, aim.pitch);
+    }
+  }
+
+  // --- Charms: gear that changes what a move does ----------------------------------
+
+  /** When each once-in-a-while charm is ready again, by player. */
+  private charmReady = new Map<string, number>();
+  /** Force held in a Tidebound Shell. */
+  private stored = new Map<string, number>();
+  /** How long a Vanguard's barrier outlasts the hold (Lingering Crest). */
+  private lingerUntil = new Map<string, number>();
+
+  private wears(sid: string, charm: string) { return this.host.gear(sid).charm === charm; }
+
+  /** Before a blow lands: a Tidebound Shell soaks up half of one. */
+  soften(sid: string, p: Player, amount: number): number {
+    const now = this.host.now();
+    if (!this.wears(sid, "tidebound-shell") || (this.charmReady.get(sid) ?? 0) > now) return amount;
+    this.charmReady.set(sid, now + 10);
+    this.stored.set(sid, Math.min(60, amount));
+    this.host.fx({ t: "charm", id: sid, charm: "tidebound-shell", x: r1(p.x), y: r1(p.y + 1.2), z: r1(p.z) });
+    return amount / 2;
+  }
+
+  /** A finishing strike or a dive lets the stored blow out. */
+  private releaseShell(sid: string, p: Player) {
+    const force = this.stored.get(sid);
+    if (!force || !this.wears(sid, "tidebound-shell")) return;
+    this.stored.delete(sid);
+    this.host.fx({ t: "ring", x: r1(p.x), y: r1(p.y + 0.3), z: r1(p.z), r: 6, kind: "tide" });
+    for (const [id] of this.enemies.near(p.x, p.y + 0.8, p.z, 6)) this.enemies.hit(id, sid, p.x, p.z, 10 + force, 15 + force, { heavy: true });
+  }
+
+  /** The Heart of the Colossus refuses to let its bearer fall. Returns true if it caught them. */
+  standFast(sid: string, p: Player): boolean {
+    const now = this.host.now();
+    if (!this.wears(sid, "drowned-heart") || (this.charmReady.get(sid) ?? 0) > now) return false;
+    this.charmReady.set(sid, now + 90);
+    p.hp = 1;
+    this.host.fx({ t: "charm", id: sid, charm: "drowned-heart", x: r1(p.x), y: r1(p.y + 1.2), z: r1(p.z) });
+    this.host.fx({ t: "ring", x: r1(p.x), y: r1(p.y + 0.3), z: r1(p.z), r: 8, kind: "titan" });
+    this.after.push(() => {
+      for (const [id] of this.enemies.near(p.x, p.y + 0.8, p.z, 8)) this.enemies.hit(id, sid, p.x, p.z, 10, 80, { heavy: true });
+    });
+    return true;
+  }
+
+  /** Blows that answer an enemy's attack wait until every enemy has finished its turn. */
+  private after: Array<() => void> = [];
+  settle() {
+    this.landBlows();
+    this.runZones();
+    for (const [sid, g] of this.gathering) {
+      if (g.p.downTime > 0 || this.host.now() - g.at > GREAT.hold + 1) this.lose(sid);
+    }
+    for (const strike of this.after.splice(0)) strike();
+  }
+
+  onSlain(sid: string, p: Player) {
+    if (p.downTime > 0) return;
+    if (this.wears(sid, "gull-feather")) p.stamina = Math.min(100, p.stamina + 30);
+    if (this.wears(sid, "ember-heart")) p.hp = Math.min(p.maxHp, p.hp + 12);
+  }
+
+  onGuardBroken(sid: string, p: Player) {
+    if (this.wears(sid, "breakers-bell")) p.ultCharge = Math.min(100, p.ultCharge + 20);
+  }
+
+  /** Advance per-step class timers. The mantle's cooldowns are counted down by the room, once per tick. */
   step(sid: string, p: Player, dt: number) {
     p.classCooldown = Math.max(0, p.classCooldown - dt);
-    p.ability2Cooldown = Math.max(0, p.ability2Cooldown - dt);
-    p.exploreCooldown = Math.max(0, p.exploreCooldown - dt);
     const now = this.host.now();
     p.giant = (this.giantUntil.get(sid) ?? 0) > now ? 1 : 0;
     if (p.classId === "saber") {
@@ -56,7 +158,8 @@ export class Combat {
     }
     const list = this.arrows.get(sid);
     if (list?.length) {
-      const fresh = list.filter((a) => now - a.at < 18);
+      const life = this.wears(sid, "lodestar-fletching") ? 36 : 18;
+      const fresh = list.filter((a) => now - a.at < life);
       if (fresh.length !== list.length) {
         this.arrows.set(sid, fresh);
         p.classCharge = fresh.length;
@@ -66,11 +169,13 @@ export class Combat {
 
   /** Resolve everything one step of input produced for one player. */
   resolve(sid: string, p: Player, ev: StepEvents, yaw: number, pitch: number) {
+    this.aim.set(sid, { yaw, pitch });
     if (p.downTime > 0) {
       p.guarding = 0;
       return;
     }
-    if (ev.attack) this.attack(sid, p, ev.attack, yaw, pitch);
+    if (ev.attack === 3) this.blows.push({ sid, p, at: this.host.now() + (FINISHER_WINDUP[p.classId] ?? 0), land: (y, t) => this.attack(sid, p, 3, y, t) });
+    else if (ev.attack) this.attack(sid, p, ev.attack, yaw, pitch);
     this.resolveSecondary(sid, p, ev, yaw, pitch);
     if (p.classId === "lancer") {
       if (ev.impactSpeed) this.impact(sid, p, ev.impactSpeed, ev.impactSteep);
@@ -110,11 +215,11 @@ export class Combat {
 
     // 2. Vanguard Breakwater guard stance (self, or nearby ally behind Bulwark).
     let guardian: { sid: string; p: Player } | null = null;
-    if (p.classId === "vanguard" && p.guarding === 1) {
+    if (p.classId === "vanguard" && this.guards(sid, p)) {
       guardian = { sid, p };
     } else {
       this.host.state.players.forEach((other, osid) => {
-        if (guardian || other.classId !== "vanguard" || other.guarding !== 1 || other.downTime > 0) return;
+        if (guardian || other.classId !== "vanguard" || !this.guards(osid, other) || other.downTime > 0) return;
         const cover = activeTech(other) === "bulwark" ? 7.5 : 4.5;
         if (Math.hypot(other.x - p.x, other.y - p.y, other.z - p.z) <= cover) guardian = { sid: osid, p: other };
       });
@@ -130,6 +235,11 @@ export class Combat {
     return false;
   }
 
+  /** A Vanguard's barrier is up while held, and a moment longer with a Lingering Crest. */
+  private guards(sid: string, p: Player) {
+    return p.guarding === 1 || (this.lingerUntil.get(sid) ?? 0) > this.host.now();
+  }
+
   private resolveSecondary(sid: string, p: Player, ev: StepEvents, yaw: number, pitch: number) {
     const now = this.host.now();
     switch (p.classId) {
@@ -140,7 +250,7 @@ export class Combat {
           return;
         }
         if (p.classCooldown > 0) return;
-        this.saber.set(sid, { parryUntil: now + 0.65 });
+        this.saber.set(sid, { parryUntil: now + (this.wears(sid, "echo-hilt") ? 1 : 0.65) });
         p.guarding = 1;
         p.classCooldown = 1.2;
         this.host.fx({ t: "ring", x: r1(p.x), y: r1(p.y + 0.8), z: r1(p.z), r: 1.8, kind: "shrine" });
@@ -181,6 +291,7 @@ export class Combat {
         } else if (st.wasHeld) {
           st.wasHeld = false;
           p.guarding = 0;
+          if (this.wears(sid, "lingering-crest")) this.lingerUntil.set(sid, now + 1.2);
           const tech = activeTech(p);
           if (p.classCharge > 0 || tech === "recoil" || tech === "launch-pad") {
             this.releaseBreakwater(sid, p);
@@ -367,6 +478,7 @@ export class Combat {
     const guard = prof.guard[combo - 1];
     const cx = p.x, cy = p.y + 1.2, cz = p.z;
     const heavy = combo === 3;
+    if (heavy) this.releaseShell(sid, p);
 
     if (prof.ranged) {
       const cp = Math.cos(pitch);
@@ -435,8 +547,11 @@ export class Combat {
             this.enemies.hit(chain[0], sid, tx, tz, 14, 10);
           }
         }
+        // The first arrow planted holds through one Crossfire with Lodestar Fletching.
+        const first = planted[0];
         planted.length = 0;
-        p.classCharge = 0;
+        if (first && !first.spent && this.wears(sid, "lodestar-fletching")) planted.push({ ...first, spent: true });
+        p.classCharge = planted.length;
       }
       return;
     }
@@ -464,10 +579,14 @@ export class Combat {
   private impact(sid: string, p: Player, speed: number, steep: number) {
     const hb = HORIZON_BREAK;
     const isLong = activeTech(p) === "long-dive";
-    const radius = isLong ? hb.impactRadius + 1.5 : hb.impactRadius;
+    const falcon = this.wears(sid, "falcon-weight");
+    const radius = hb.impactRadius + (isLong ? 1.5 : 0) + (falcon ? 2 : 0);
+    this.releaseShell(sid, p);
     const mult = isLong && steep > 0.65 ? 1.45 : 1;
     this.host.fx({ t: "ring", x: r1(p.x), y: r1(p.y), z: r1(p.z), r: radius, kind: "impact" });
-    for (const [id] of this.enemies.near(p.x, p.y + 0.5, p.z, radius)) {
+    const struck = this.enemies.near(p.x, p.y + 0.5, p.z, radius);
+    if (falcon && struck.length) p.stamina = Math.min(100, p.stamina + 35);
+    for (const [id] of struck) {
       this.hitWithRelay(id, sid, p.x, p.z, hb.impactHealth(speed) * mult, hb.impactGuard(speed, steep) * mult, { heavy: steep > 0.6 });
     }
   }
@@ -500,9 +619,14 @@ export class Combat {
     if (!p.mantleAwakened || p.abilityCooldown > 0 || p.downTime > 0) return false;
     const skill = MANTLE_SKILLS[p.mantle];
     if (!skill) return false;
+    if (p.mantle === "storm" && !this.enemies.near(p.x, p.y + 1.3, p.z, 22).length) { p.abilityCooldown = 0.5; return false; }
     p.abilityCooldown = skill.cooldown;
-    const fx = Math.sin(p.facing), fz = Math.cos(p.facing);
+    this.windUp(sid, p, p.mantle === "tide" ? "undertow" : p.mantle === "storm" ? "chain" : "slam", () => this.landAbility(sid, p));
+    return true;
+  }
 
+  private landAbility(sid: string, p: Player) {
+    const fx = Math.sin(p.facing), fz = Math.cos(p.facing);
     if (p.mantle === "tide") {
       const path = activePath(p);
       const wide = path === "maelstrom";
@@ -538,8 +662,9 @@ export class Combat {
         this.hitWithRelay(id, sid, from.x, from.z, i === 0 ? 22 : 14, 12);
         from = { x: e.x, y: ey, z: e.z };
       }
-      if (struck.size === 0) { p.abilityCooldown = 0.5; return false; }
-      this.host.fx({ t: "bolt", pts });
+      if (struck.size) this.host.fx({ t: "bolt", pts });
+      else p.abilityCooldown = 0.5; // it got away
+
       this.host.fx({ t: "skill", id: sid, skill: "chain", x: r1(p.x), y: r1(p.y + 1.1), z: r1(p.z), tx: r1(from.x), ty: r1(from.y), tz: r1(from.z), facing: p.facing, r: 8 });
     } else if (p.mantle === "titan") {
       const guard = activePath(p) === "juggernaut" ? 85 : 55;
@@ -549,23 +674,24 @@ export class Combat {
         this.hitWithRelay(id, sid, p.x, p.z, 14, guard, { heavy: true });
       }
     }
-    return true;
   }
 
   /** Second mantle combat skill on key 2 (unlocks at level 4). */
-  ability2(sid: string, p: Player, yaw: number, pitch: number): boolean {
+  ability2(sid: string, p: Player): boolean {
     if (!p.mantleAwakened || p.level < UNLOCK_LEVELS.secondSkill || p.ability2Cooldown > 0 || p.downTime > 0) return false;
     const skill = MANTLE_SKILLS_2[p.mantle];
     if (!skill) return false;
     p.ability2Cooldown = skill.cooldown;
-    const cp = Math.cos(pitch);
-    const dir = { x: Math.sin(yaw) * cp, y: Math.sin(pitch), z: Math.cos(yaw) * cp };
+    this.windUp(sid, p, p.mantle === "tide" ? "surge" : p.mantle === "storm" ? "static" : "hurl", (yaw, pitch) => this.landAbility2(sid, p, yaw, pitch));
+    return true;
+  }
+
+  private landAbility2(sid: string, p: Player, yaw: number, pitch: number) {
     const path = activePath(p);
 
     if (p.mantle === "storm") {
       const addMarks = path === "overcharge" ? 2 : 1;
       const pts = [r1(p.x), r1(p.y + 1.2), r1(p.z)];
-      this.host.fx({ t: "ring", x: r1(p.x), y: r1(p.y + 0.5), z: r1(p.z), r: 12, kind: "shrine" });
       this.host.fx({ t: "skill", id: sid, skill: "static", x: r1(p.x), y: r1(p.y + 0.9), z: r1(p.z), facing: p.facing, r: 12 });
       for (const [id, e] of this.enemies.near(p.x, p.y + 0.8, p.z, 12)) {
         this.staticMarks.set(id, Math.min(4, (this.staticMarks.get(id) ?? 0) + addMarks));
@@ -592,17 +718,14 @@ export class Combat {
       });
     } else if (p.mantle === "titan") {
       const origin = { x: p.x, y: p.y + 1.4, z: p.z };
-      const wall = raycast(this.host.world, origin, dir, 28);
-      const dist = Math.min(wall, 24);
-      const tx = origin.x + dir.x * dist, ty = origin.y + dir.y * dist, tz = origin.z + dir.z * dist;
+      const { x: tx, y: ty, z: tz } = this.aimAt(p, yaw, pitch, 24), dist = Math.hypot(tx - origin.x, ty - origin.y, tz - origin.z);
       const radius = path === "catapult" ? 7.0 : 4.5;
       this.host.fx({ t: "boulder", from: [r1(origin.x), r1(origin.y), r1(origin.z)], to: [r1(tx), r1(ty), r1(tz)], r: radius });
       this.host.fx({ t: "skill", id: sid, skill: "hurl", x: r1(origin.x), y: r1(origin.y), z: r1(origin.z), tx: r1(tx), ty: r1(ty), tz: r1(tz), facing: yaw, r: radius });
-      for (const [id] of this.enemies.near(tx, ty, tz, radius)) {
-        this.hitWithRelay(id, sid, p.x, p.z, 26, 45, { heavy: true });
-      }
+      // The rock has to get there first. Once it's thrown it lands, whatever happens to the thrower.
+      const crash = () => { for (const [id] of this.enemies.near(tx, ty, tz, radius)) this.hitWithRelay(id, sid, p.x, p.z, 26, 45, { heavy: true }); };
+      this.blows.push({ sid, p, at: this.host.now() + boulderFlight(dist), land: crash, lost: crash });
     }
-    return true;
   }
 
   /** Mantle exploration & movement ability on key 3. */
@@ -657,6 +780,12 @@ export class Combat {
     if (!p.mantleAwakened) return "dormant";
     if (p.ultCharge < 100 || p.downTime > 0) return "charge";
     p.ultCharge = 0;
+    // Falling before it lands gives the charge back.
+    this.windUp(sid, p, p.mantle === "tide" ? "riptide" : p.mantle === "storm" ? "tempest" : "colossal", () => this.landUltimate(sid, p), () => { p.ultCharge = 100; });
+    return "ok";
+  }
+
+  private landUltimate(sid: string, p: Player) {
     const now = this.host.now();
     const fx = Math.sin(p.facing), fz = Math.cos(p.facing);
     const path = activePath(p);
@@ -674,7 +803,6 @@ export class Combat {
         pts.push(r1(e.x), r1(ey), r1(e.z));
         this.hitWithRelay(id, sid, p.x, p.z, 55 + markBonus, 35, { heavy: true }, false);
       }
-      this.host.fx({ t: "ring", x: r1(p.x), y: r1(p.y + 0.5), z: r1(p.z), r: 16, kind: "shrine" });
       this.host.fx({ t: "skill", id: sid, skill: "tempest", x: r1(p.x), y: r1(p.y), z: r1(p.z), facing: p.facing, r: 16 });
       if (pts.length > 3) this.host.fx({ t: "bolt", pts });
     } else if (p.mantle === "tide") {
@@ -706,6 +834,304 @@ export class Combat {
         this.hitWithRelay(id, sid, p.x, p.z, 48, 85, { heavy: true }, false);
       }
     }
-    return "ok";
+  }
+
+  // --- Powers that linger ------------------------------------------------------------
+
+  private zones: Zone[] = [];
+
+  private runZones() {
+    if (!this.zones.length) return;
+    const now = this.host.now(), over: Zone[] = [];
+    for (const z of this.zones) {
+      while (z.next <= now + 1e-6 && z.next < z.until - 1e-6) { z.tick(z.next); z.next += z.every; }
+      if (now >= z.until - 1e-6) over.push(z);
+    }
+    if (!over.length) return;
+    this.zones = this.zones.filter((z) => !over.includes(z));
+    for (const z of over) z.end?.();
+  }
+
+  /** What a player is aiming at: the monster under or closest to their crosshair (the nearer one if there are several), else the ground they look at. Always on the ground. */
+  private aimAt(p: Player, yaw: number, pitch: number, range: number): { x: number; y: number; z: number } {
+    const cp = Math.cos(pitch), dir = { x: Math.sin(yaw) * cp, y: Math.sin(pitch), z: Math.cos(yaw) * cp };
+    const eye = { x: p.x, y: p.y + 1.4, z: p.z };
+    let best: { x: number; y: number; z: number } | null = null, least = 0.24;
+    for (const [, e] of this.enemies.near(eye.x, eye.y, eye.z, range)) {
+      const dx = e.x - eye.x, dy = e.y + ENEMY_SIZE[e.kind].height / 2 - eye.y, dz = e.z - eye.z, d = Math.hypot(dx, dy, dz) || 1;
+      // A big or close body is easier to point at.
+      const off = Math.max(0, Math.acos(Math.max(-1, Math.min(1, (dx * dir.x + dy * dir.y + dz * dir.z) / d))) - Math.atan2(ENEMY_SIZE[e.kind].radius, d));
+      if (off < least && raycast(this.host.world, eye, { x: dx / d, y: dy / d, z: dz / d }, d) >= d - ENEMY_SIZE[e.kind].radius - 0.5) { least = off; best = { x: e.x, y: e.y, z: e.z }; }
+    }
+    const reach = Math.max(2, raycast(this.host.world, eye, dir, range) - 0.3);
+    const at = best ?? { x: eye.x + dir.x * reach, y: eye.y + dir.y * reach, z: eye.z + dir.z * reach };
+    const floor = this.floor(at.x, at.y + 1, at.z);
+    // On the ground beneath the point, unless it's a creature in the air: then at its own height.
+    return { x: at.x, y: best && best.y - floor > 2 ? best.y : floor, z: at.z };
+  }
+
+  private floor(x: number, y: number, z: number) { return Math.max(SEA_LEVEL, groundHeightAt(this.host.world, x, z, y)); }
+
+  private strikeAll(sid: string, x: number, y: number, z: number, r: number, health: number, guard: number, opts: HitOptions = {}, builds = true) {
+    for (const [id] of this.enemies.near(x, y, z, r)) this.hitWithRelay(id, sid, x, z, health, guard, opts, builds);
+  }
+
+  /** Third mantle combat skill on F (unlocks at level 3). */
+  ability5(sid: string, p: Player): boolean {
+    if (!p.mantleAwakened || p.level < UNLOCK_LEVELS.thirdSkill || p.ability5Cooldown > 0 || p.downTime > 0) return false;
+    const skill = MANTLE_SKILLS_3[p.mantle];
+    if (!skill) return false;
+    p.ability5Cooldown = skill.cooldown;
+    this.windUp(sid, p, p.mantle === "tide" ? "cutter" : p.mantle === "storm" ? "cyclone" : "grasp", (yaw, pitch) => this.landAbility5(sid, p, yaw, pitch));
+    return true;
+  }
+
+  private landAbility5(sid: string, p: Player, yaw: number, pitch: number) {
+    const now = this.host.now(), x = p.x, y = p.y, z = p.z;
+    if (p.mantle === "tide") {
+      // Each body is cut as the blade reaches it.
+      const fx = Math.sin(yaw), fz = Math.cos(yaw);
+      this.host.fx({ t: "skill", id: sid, skill: "cutter", x: r1(x), y: r1(y + 1), z: r1(z), facing: yaw, r: CUTTER.reach });
+      const cut = new Set<string>(), start = now;
+      this.zones.push({
+        sid, next: now, every: 1 / 30, until: now + CUTTER.reach / CUTTER.speed,
+        tick: (at) => {
+          const far = (at - start) * CUTTER.speed + 2;
+          for (const [id, e] of this.enemies.near(x + fx * CUTTER.reach / 2, y + 1, z + fz * CUTTER.reach / 2, CUTTER.reach / 2 + CUTTER.half)) {
+            const ahead = (e.x - x) * fx + (e.z - z) * fz, side = Math.abs((e.x - x) * fz - (e.z - z) * fx), body = ENEMY_SIZE[e.kind].radius;
+            if (cut.has(id) || ahead < -body || ahead > far + body || side > CUTTER.half + body || Math.abs(e.y + ENEMY_SIZE[e.kind].height / 2 - y - 1) > ENEMY_SIZE[e.kind].height / 2 + 2.5) continue;
+            cut.add(id);
+            this.hitWithRelay(id, sid, x, z, 28, 34, { heavy: true });
+          }
+        },
+      });
+    } else if (p.mantle === "storm") {
+      const to = this.aimAt(p, yaw, pitch, 22), d = Math.hypot(to.x - x, to.z - z);
+      const dx = d > 1 ? (to.x - x) / d : Math.sin(yaw), dz = d > 1 ? (to.z - z) / d : Math.cos(yaw);
+      const sx = x + dx * 2.5, sz = z + dz * 2.5;
+      let floor = this.floor(sx, y + 1.5, sz);
+      this.host.fx({ t: "skill", id: sid, skill: "cyclone", x: r1(sx), y: r1(floor), z: r1(sz), facing: Math.round(Math.atan2(dx, dz) * 1000) / 1000, r: CYCLONE.radius });
+      let n = 0;
+      this.zones.push({
+        sid, next: now, every: 0.25, until: now + CYCLONE.life,
+        tick: (at) => {
+          const far = (at - now) * CYCLONE.speed, cx = sx + dx * far, cz = sz + dz * far;
+          floor = this.floor(cx, floor + 3, cz);
+          const hurt = n++ % 2 === 0;
+          for (const [id] of this.enemies.near(cx, floor + 1.5, cz, CYCLONE.radius)) {
+            // Held just ahead, so they're carried along inside it.
+            this.enemies.pull(id, cx + dx * 1.2, cz + dz * 1.2);
+            if (!hurt) continue;
+            if (n % 4 === 1) this.staticMarks.set(id, Math.min(4, (this.staticMarks.get(id) ?? 0) + 1));
+            this.enemies.hit(id, sid, cx, cz, 7, 7);
+          }
+        },
+      });
+    } else if (p.mantle === "titan") {
+      const to = this.aimAt(p, yaw, pitch, GRASP.range);
+      this.host.fx({ t: "skill", id: sid, skill: "grasp", x: r1(x), y: r1(y), z: r1(z), tx: r1(to.x), ty: r1(to.y), tz: r1(to.z), facing: yaw, r: GRASP.radius });
+      this.strikeAll(sid, to.x, to.y + 1, to.z, GRASP.radius, 8, 15);
+      this.zones.push({
+        sid, next: now, every: 0.2, until: now + GRASP.hold,
+        tick: () => { for (const [id] of this.enemies.near(to.x, to.y + 1, to.z, GRASP.radius)) this.enemies.pull(id, to.x, to.z); },
+        end: () => {
+          this.climax(sid, "grasp", to, GRASP.radius, 1);
+          this.strikeAll(sid, to.x, to.y + 1, to.z, GRASP.radius, 34, 65, { heavy: true });
+        },
+      });
+    }
+  }
+
+  private climax(sid: string, skill: SkillFxKind, at: { x: number; y: number; z: number }, r: number, k: number) {
+    this.host.fx({ t: "climax", id: sid, skill, x: r1(at.x), y: r1(at.y), z: r1(at.z), r: r1(r), k: Math.round(k * 100) / 100 });
+  }
+
+  /** A forbidden art on Z or X (unlocks at level 5), or the class's own on B (level 4, with or without a mantle). */
+  art(sid: string, p: Player, which: number): boolean {
+    const own = which === 3, art = own ? CLASS_ARTS[p.classId] : MANTLE_ARTS[p.mantle]?.[which - 1];
+    const slot = own ? "art3Cooldown" : which === 1 ? "art1Cooldown" : "art2Cooldown";
+    if (!art || (!own && !p.mantleAwakened) || p.level < (own ? UNLOCK_LEVELS.classArt : UNLOCK_LEVELS.arts) || p[slot] > 0 || p.downTime > 0 || this.arts.has(sid)) return false;
+    p[slot] = art.cooldown;
+    this.arts.add(sid);
+    this.windUp(sid, p, art.skill, (yaw, pitch) => { this.arts.delete(sid); this.landArt(sid, p, art.skill, yaw, pitch); }, () => {
+      this.arts.delete(sid);
+      p[slot] = 2;
+      this.host.fx({ t: "gather", id: sid, skill: art.skill, s: 0 });
+    });
+    return true;
+  }
+  /** Who is in the middle of calling one up: one at a time. */
+  private arts = new Set<string>();
+
+  /** Once it's been let go an art runs its course, whatever happens to whoever called it. */
+  private landArt(sid: string, p: Player, skill: ArtKind, yaw: number, pitch: number) {
+    const now = this.host.now(), { range, radius: r, lead } = ART[skill], x = p.x, y = p.y, z = p.z;
+    let to = this.aimAt(p, yaw, pitch, range);
+    if (skill === "mirror") to = { x: x + Math.sin(yaw) * range, y, z: z + Math.cos(yaw) * range };
+    this.host.fx({ t: "skill", id: sid, skill, x: r1(x), y: r1(y), z: r1(z), tx: r1(to.x), ty: r1(to.y), tz: r1(to.z), facing: Math.round(yaw * 1000) / 1000, r });
+    const zone = (every: number, first: number, until: number, tick: Zone["tick"], end?: Zone["end"]) => this.zones.push({ sid, every, next: now + first, until: now + until, tick, end });
+    const heavy = { heavy: true };
+    if (skill === "twin") {
+      const hit = new Set<string>(), sy = y + 3;
+      zone(1 / 30, 0, TWIN.flight, (at) => {
+        const u = Math.min(1, (at - now) / TWIN.flight), cx = x + (to.x - x) * u, cy = sy + (to.y + 1.5 - sy) * u, cz = z + (to.z - z) * u;
+        for (const [id] of this.enemies.near(cx, cy, cz, TWIN.near)) {
+          this.enemies.pull(id, to.x, to.z);
+          if (hit.has(id)) continue;
+          hit.add(id);
+          this.hitWithRelay(id, sid, cx, cz, 30, 30, heavy);
+        }
+      });
+      zone(0.1, TWIN.flight, lead, () => { for (const [id] of this.enemies.near(to.x, to.y + 1.5, to.z, r)) this.enemies.pull(id, to.x, to.z); }, () => {
+        this.climax(sid, skill, to, r, 1);
+        this.strikeAll(sid, to.x, to.y + 1.5, to.z, r, 105, 110, heavy);
+      });
+    } else if (skill === "verdict") {
+      // Whoever stands under the bells can't walk out from under them.
+      zone(0.3, 0.2, lead, () => { for (const [id] of this.enemies.near(to.x, to.y + 1, to.z, r)) this.enemies.pull(id, to.x, to.z); }, () => {
+        this.climax(sid, skill, to, r, 1);
+        for (const [id] of this.enemies.near(to.x, to.y + 1, to.z, r)) {
+          const marks = this.staticMarks.get(id) ?? 0;
+          this.staticMarks.delete(id);
+          this.hitWithRelay(id, sid, to.x, to.z, 130 + marks * 10, 110, heavy);
+        }
+      });
+    } else if (skill === "sever") {
+      const fx = Math.sin(yaw), fz = Math.cos(yaw);
+      zone(1, Infinity, lead, () => { }, () => {
+        this.climax(sid, skill, to, r, 1);
+        for (const [id, e] of this.enemies.near(x + fx * range / 2, y + 1, z + fz * range / 2, range / 2 + SEVER.half)) {
+          const ahead = (e.x - x) * fx + (e.z - z) * fz, side = Math.abs((e.x - x) * fz - (e.z - z) * fx), body = ENEMY_SIZE[e.kind].radius;
+          if (ahead < -body || ahead > range + body || side > SEVER.half + body) continue;
+          this.hitWithRelay(id, sid, x, z, 125, 85, heavy);
+        }
+      });
+    } else if (skill === "mirror") {
+      zone(0.25, 0.25, lead, () => {
+        for (const [id] of this.enemies.near(to.x, to.y + 1, to.z, r)) { this.enemies.pull(id, to.x, to.z); this.enemies.hit(id, sid, to.x, to.z, 3, 6); }
+      }, () => {
+        this.climax(sid, skill, to, r, 1);
+        this.strikeAll(sid, to.x, to.y + 1, to.z, r, 95, 160, heavy);
+      });
+    } else if (skill === "sunfall") {
+      zone(1, Infinity, lead, () => { }, () => {
+        this.climax(sid, skill, to, r, 1);
+        this.strikeAll(sid, to.x, to.y + 1, to.z, r, 105, 100, heavy);
+        const start = this.host.now();
+        this.zones.push({ sid, every: 0.5, next: start + 0.5, until: start + SUNFALL.burn, tick: () => { for (const [id] of this.enemies.near(to.x, to.y + 0.8, to.z, SUNFALL.radius)) this.enemies.hit(id, sid, to.x, to.z, 5, 4); } });
+      });
+    } else if (skill === "echoes") {
+      // Each echo comes through once; whoever is being cut stays where they are.
+      for (const at of ECHOES.cuts) zone(10, at, at + 0.05, () => {
+        for (const [id] of this.enemies.near(to.x, to.y + 1, to.z, r)) { this.enemies.pull(id, to.x, to.z); this.enemies.hit(id, sid, to.x, to.z, 7, 7); }
+      });
+      zone(0.2, 0.75, lead, () => { for (const [id] of this.enemies.near(to.x, to.y + 1, to.z, r)) this.enemies.pull(id, to.x, to.z); }, () => {
+        this.climax(sid, skill, to, r, 1);
+        this.strikeAll(sid, to.x, to.y + 1, to.z, r, 70, 75, heavy);
+      });
+    } else if (skill === "volley") {
+      zone(VOLLEY.every, VOLLEY.first, VOLLEY.until, () => { for (const [id] of this.enemies.near(to.x, to.y + 1, to.z, r)) this.enemies.hit(id, sid, to.x, to.z, 4, 5); });
+      zone(1, Infinity, lead, () => { }, () => {
+        this.climax(sid, skill, to, r, 1);
+        this.strikeAll(sid, to.x, to.y + 1, to.z, r, 72, 80, heavy);
+      });
+    } else if (skill === "gates") {
+      // Nobody walks out from between them once they're up.
+      zone(0.2, GATES.rise, lead, () => { for (const [id] of this.enemies.near(to.x, to.y + 1, to.z, r)) this.enemies.pull(id, to.x, to.z); }, () => {
+        this.climax(sid, skill, to, r, 1);
+        this.strikeAll(sid, to.x, to.y + 1, to.z, r, 95, 180, heavy);
+      });
+    } else if (skill === "leviathan") {
+      zone(1, Infinity, lead, () => { }, () => {
+        this.climax(sid, skill, to, r, 1);
+        this.strikeAll(sid, to.x, to.y + 1, to.z, r, 90, 85, heavy);
+        const start = this.host.now();
+        this.zones.push({ sid, every: 0.18, next: start + 0.18, until: start + LEVIATHAN.through, tick: () => { for (const [id] of this.enemies.near(to.x, to.y + 1, to.z, r * 0.7)) { this.enemies.pull(id, to.x, to.z); this.enemies.hit(id, sid, to.x, to.z, 8, 6); } } });
+      });
+    } else {
+      zone(10, KING.first, lead, () => this.strikeAll(sid, to.x, to.y + 1, to.z, KING.radius, 45, 55, heavy), () => {
+        this.climax(sid, skill, to, r, 1);
+        this.strikeAll(sid, to.x, to.y + 1, to.z, r, 90, 120, heavy);
+      });
+    }
+  }
+
+  /** Who is holding a great power, and since when. */
+  private gathering = new Map<string, { p: Player; at: number }>();
+
+  private lose(sid: string) {
+    const g = this.gathering.get(sid);
+    if (!g) return;
+    this.gathering.delete(sid);
+    g.p.greatCooldown = 2;
+    this.host.fx({ t: "gather", id: sid, skill: this.greatOf(g.p), s: 0 });
+  }
+
+  private greatOf(p: Player) { return p.mantle === "tide" ? "moon" : p.mantle === "storm" ? "spear" : "peak"; }
+
+  /** Great power on R (unlocks at level 5): gathers while the key is held, and is thrown when it's let go. */
+  great(sid: string, p: Player, held: boolean) {
+    const g = this.gathering.get(sid), now = this.host.now();
+    if (!g) {
+      const skill = MANTLE_GREATS[p.mantle];
+      if (!held || !skill || !p.mantleAwakened || p.level < UNLOCK_LEVELS.great || p.greatCooldown > 0 || p.downTime > 0) return;
+      this.gathering.set(sid, { p, at: now });
+      this.host.fx({ t: "gather", id: sid, skill: this.greatOf(p), s: GREAT.gather });
+      return;
+    }
+    if (p.downTime > 0) { this.lose(sid); return; }
+    if (held && now - g.at < GREAT.hold) return;
+    this.gathering.delete(sid);
+    p.greatCooldown = MANTLE_GREATS[p.mantle].cooldown;
+    const k = greatPower(now - g.at), kind = this.greatOf(p);
+    this.windUp(sid, p, kind, (yaw, pitch) => this.throwGreat(sid, p, kind, k, yaw, pitch));
+  }
+
+  private throwGreat(sid: string, p: Player, skill: "spear" | "moon" | "peak", k: number, yaw: number, pitch: number) {
+    const to = this.aimAt(p, yaw, pitch, GREAT.range), r = greatRadius(skill, k), lands = this.host.now() + GREAT_FLIGHT[skill];
+    this.host.fx({ t: "skill", id: sid, skill, x: r1(p.x), y: r1(p.y), z: r1(p.z), tx: r1(to.x), ty: r1(to.y), tz: r1(to.z), facing: yaw, r: r1(r), k: Math.round(k * 100) / 100 });
+    // Once it's in the air it lands, whatever happens to whoever threw it.
+    this.zones.push({
+      sid, next: Infinity, every: 1, until: lands, tick: () => { }, end: () => {
+        if (skill === "peak") {
+          this.climax(sid, skill, to, r, k);
+          this.strikeAll(sid, to.x, to.y + 1, to.z, r, 85 * k, 120 * k, { heavy: true });
+          return;
+        }
+        if (skill === "spear") {
+          this.strikeAll(sid, to.x, to.y + 1, to.z, 3, 18 * k, 20 * k);
+          this.zones.push({
+            sid, next: Infinity, every: 1, until: lands + GREAT_LINGER.spear, tick: () => { }, end: () => {
+              this.climax(sid, skill, to, r, k);
+              for (const [id] of this.enemies.near(to.x, to.y + 1, to.z, r)) {
+                // Lightning goes to lightning: every mark it finds adds to the blow.
+                const marks = this.staticMarks.get(id) ?? 0;
+                this.staticMarks.delete(id);
+                this.hitWithRelay(id, sid, to.x, to.z, 75 * k + marks * 10, 70 * k, { heavy: true });
+              }
+            },
+          });
+          return;
+        }
+        let n = 0;
+        this.zones.push({
+          sid, next: lands, every: 0.25, until: lands + GREAT_LINGER.moon,
+          tick: () => {
+            const hurt = n++ % 2 === 0;
+            for (const [id] of this.enemies.near(to.x, to.y + 1.5, to.z, r)) {
+              this.enemies.pull(id, to.x, to.z);
+              if (hurt) this.enemies.hit(id, sid, to.x, to.z, 5 * k, 6 * k);
+            }
+          },
+          end: () => {
+            this.climax(sid, skill, to, r, k);
+            this.strikeAll(sid, to.x, to.y + 1.5, to.z, r, 60 * k, 75 * k, { heavy: true });
+            this.host.state.players.forEach((ally) => {
+              if (ally.downTime <= 0 && Math.hypot(ally.x - to.x, ally.y - to.y, ally.z - to.z) <= r + 2) ally.hp = Math.min(ally.maxHp, ally.hp + 25 * k);
+            });
+          },
+        });
+      },
+    });
   }
 }

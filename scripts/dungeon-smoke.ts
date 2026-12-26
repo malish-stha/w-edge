@@ -30,7 +30,6 @@ async function player(name: string, cls: string, size = { width: 1280, height: 7
   await page.click(`.choice:text-is("${cls}")`);
   await page.click("text=Create and play");
   await page.waitForSelector("#hud:not([hidden])", { timeout: 15000 });
-  await page.keyboard.press("KeyH");
   return page;
 }
 const we = <T>(page: Page, fn: string, ...args: unknown[]) =>
@@ -115,6 +114,7 @@ check(await waitFor(lead, "boss", (b) => b?.phase === 4, 5000), "the Colossus is
 await we(lead, "teleport", 0, 9, 84);
 await lead.waitForTimeout(1500);
 await lead.screenshot({ path: `${out}/d8-cleared.png` });
+check((await lead.textContent("#finds"))?.includes("rim tokens") ?? false, "the clear shows its rim tokens and what they're for");
 check((await lead.textContent("#prompt"))?.includes("Return to the world") ?? false, "the exit prompt appears on the entry platform");
 await lead.keyboard.press("KeyE");
 check(await waitFor(lead, "place", (p) => p === "world", 15000), "pressing E returns to the world");
